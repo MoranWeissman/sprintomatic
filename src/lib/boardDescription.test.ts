@@ -1,0 +1,45 @@
+import { describe, expect, it } from 'vitest';
+import { bulletParts, parseDescription } from './boardDescription';
+
+describe('parseDescription', () => {
+  it('starts a card at each heading and drops the author numbers', () => {
+    const s = parseDescription('Intro.\n\n**1. Summary**\n\nText.\n\n**2. Use cases**\n\n- a\n- b');
+    expect(s.map(x => x.heading)).toEqual([null, 'Summary', 'Use cases']);
+    expect(s[2].blocks).toEqual([{ kind: 'list', items: [{ text: 'a', kids: [] }, { text: 'b', kids: [] }] }]);
+  });
+
+  it('with numbered headings, plain bold lines become sub-headings inside the card', () => {
+    const s = parseDescription('**1. Requirements**\n\n**Action 1: Start**\n\n- step\n\n**Action 2: Finish**\n\n**2. Questions**');
+    expect(s.map(x => x.heading)).toEqual(['Requirements', 'Questions']);
+    expect(s[0].blocks.map(b => b.kind)).toEqual(['sub', 'list', 'sub']);
+  });
+
+  it('without numbered headings, every bold line is a card', () => {
+    const s = parseDescription('**Goals**\n\nShip.\n\n**Risks**\n\nTime.');
+    expect(s.map(x => x.heading)).toEqual(['Goals', 'Risks']);
+  });
+
+  it('puts indented bullets under the bullet above them', () => {
+    const [sec] = parseDescription('- **Inputs:**\n  - A repo.\n  - A team.\n- Done.');
+    expect(sec.blocks).toEqual([{ kind: 'list', items: [
+      { text: '**Inputs:**', kids: ['A repo.', 'A team.'] },
+      { text: 'Done.', kids: [] },
+    ] }]);
+  });
+});
+
+describe('bulletParts', () => {
+  it('a "**Label:** text" bullet gets a label', () => {
+    expect(bulletParts({ text: '**Source:** the template repo.', kids: [] })).toEqual({ label: 'Source', body: 'the template repo.' });
+  });
+
+  it('a bullet with bullets under it gets a label even without bold', () => {
+    expect(bulletParts({ text: 'Steps:', kids: ['one'] })).toEqual({ label: 'Steps', body: '' });
+    expect(bulletParts({ text: '**Inputs:**', kids: ['one'] })).toEqual({ label: 'Inputs', body: '' });
+  });
+
+  it('a bold word that is not a label stays a plain row', () => {
+    expect(bulletParts({ text: '**Never** changed.', kids: [] })).toEqual({ label: null, body: '**Never** changed.' });
+    expect(bulletParts({ text: '**Inputs:**', kids: [] })).toEqual({ label: null, body: '**Inputs:**' });
+  });
+});

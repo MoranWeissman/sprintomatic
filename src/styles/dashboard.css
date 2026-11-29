@@ -3211,6 +3211,19 @@ button.r21-standup-item-head.is-toggle:hover .r21-standup-item-title { color: va
   padding: 2px 15px 15px 33px; font-size: var(--fs-lg); line-height: 1.75; color: var(--ink-2);
   max-width: 72ch;
 }
+/* a plain bold line inside a numbered section ("Action 1: Start Migration")
+   — a small heading, so the parts of a long section stand apart */
+.dnd-ov-h3 { font-size: var(--fs-body); font-weight: 600; color: var(--ink-0); margin: 20px 0 10px; letter-spacing: 0.01em; }
+.dnd-ov-body > .dnd-ov-h3:first-child { margin-top: 12px; }
+/* a name from the text written as code (a repo, a file, a setting) */
+.dnd-code {
+  font-family: var(--font-mono); font-size: 0.88em; color: var(--ink-0);
+  background: var(--surface-3); border: 1px solid var(--line-soft);
+  border-radius: 4px; padding: 1px 5px;
+}
+/* bullets under a labeled bullet sit inside its fold-out body */
+.dnd-sub-body .dnd-ov-li { font-size: inherit; padding-top: 4px; padding-bottom: 4px; }
+.dnd-sub-body .dnd-ov-li::before { top: 13px; }
 /* a plain (unlabeled) bullet — a calm row with a dot */
 .dnd-ov-li { font-size: var(--fs-lg); line-height: 1.65; color: var(--ink-2); padding: 8px 2px 8px 16px; position: relative; }
 .dnd-ov-li::before { content: ""; position: absolute; left: 2px; top: 15px; width: 5px; height: 5px; border-radius: 50%; background: var(--ink-4); }

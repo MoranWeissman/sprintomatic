@@ -9,6 +9,7 @@ import type { DndPage } from '../lib/pages';
 import { Icon } from './Icons';
 import { boardStateClass, boardStateWord } from '../lib/boardStateClass';
 import { folderName } from '../lib/folderName';
+import { bulletParts, parseDescription, type DescBlock, type DescItem } from '../lib/boardDescription';
 
 const STATUS_LABEL: Record<DndStatus, string> = {
   'in-progress': 'In progress',
@@ -33,16 +34,17 @@ function stripStruck(s: string): string {
   return s.replace(/~~[^~]+~~/g, '').replace(/[ \t]{2,}/g, ' ').replace(/\s+([.,;:])/g, '$1').trim();
 }
 
-/** Inline markup in board text: **bold** and ![alt](url) images. The server
+/** Inline markup in board text: **bold**, `code` and ![alt](url) images. The server
  *  rewrites downloadable ADO images to a local /api/discovery/<id>/image/ URL,
  *  which we show as a real <img>. Anything still remote (couldn't download) or
  *  non-ADO falls back to a muted caption — a raw remote src would just break. */
 function renderInline(s: string): (string | JSX.Element)[] {
   return stripStruck(s)
-    .split(/(\*\*[^*]+\*\*|!\[[^\]]*\]\([^)]+\))/g)
+    .split(/(\*\*[^*]+\*\*|`[^`]+`|!\[[^\]]*\]\([^)]+\))/g)
     .filter(part => part !== '')
     .map((part, i) => {
       if (/^\*\*[^*]+\*\*$/.test(part)) return <strong key={i}>{part.slice(2, -2)}</strong>;
+      if (/^`[^`]+`$/.test(part)) return <code key={i} className="dnd-code">{part.slice(1, -1)}</code>;
       const img = part.match(/^!\[([^\]]*)\]\(([^)]+)\)$/);
       if (img) {
         const [, alt, url] = img;
@@ -59,61 +61,37 @@ function renderInline(s: string): (string | JSX.Element)[] {
     });
 }
 
-/* --- Board description: numbered **N. Title** headers become collapsible
-   sections; paragraphs and bullet lists render as themselves. --- */
+/* --- Board description: the cards come from src/lib/boardDescription.ts;
+   paragraphs, sub-headings and bullet lists render as themselves. --- */
 
-type DescBlock = { kind: 'para'; lines: string[] } | { kind: 'list'; items: string[] };
-interface DescSection { heading: string | null; blocks: DescBlock[] }
-
-/** A block that is exactly one **bold** run on its own line is a section header. */
-const DESC_HEADER = /^\*\*(.+?)\*\*$/;
-
-function parseDescription(text: string): DescSection[] {
-  const sections: DescSection[] = [];
-  let cur: DescSection = { heading: null, blocks: [] };
-  let para: string[] = [];
-  let items: string[] = [];
-
-  const flushPara = () => { if (para.length) { cur.blocks.push({ kind: 'para', lines: para }); para = []; } };
-  const flushList = () => { if (items.length) { cur.blocks.push({ kind: 'list', items }); items = []; } };
-  const pushSection = () => { if (cur.heading !== null || cur.blocks.length) sections.push(cur); };
-
-  for (const raw of text.split('\n')) {
-    const line = raw.trim();
-    if (line === '') { flushPara(); continue; }      // blank ends a paragraph, keeps a list open
-    const header = line.match(DESC_HEADER);
-    // Drop the author's leading "N." — each topic is its own card, the number is noise.
-    if (header) { flushPara(); flushList(); pushSection(); cur = { heading: header[1].replace(/^\d+\.\s*/, ''), blocks: [] }; continue; }
-    if (/^[-*]\s+/.test(line)) { flushPara(); items.push(line.replace(/^[-*]\s+/, '')); continue; }
-    flushList(); para.push(line);
-  }
-  flushPara(); flushList(); pushSection();
-  return sections;
-}
-
-/** A bullet like "**Label:** long text" becomes its own collapsible sub-topic:
- *  the label is the summary, the body hides until opened. Closed by default —
- *  same approach as the sections above it. Plain bullets stay a simple row. */
-function renderListItem(item: string, key: number): JSX.Element {
-  const m = item.match(/^\*\*(.+?):\*\*\s*(.+)$/s);
-  if (m) {
+/** A bullet like "**Label:** long text", or one with bullets under it, becomes
+ *  its own collapsible sub-topic: the label is the summary, the rest hides
+ *  until opened. Closed by default, same as the sections above it. Plain
+ *  bullets stay a simple row. */
+function renderListItem(item: DescItem, key: number): JSX.Element {
+  const { label, body } = bulletParts(item);
+  if (label !== null) {
     return (
       <details key={key} className="dnd-sub">
         <summary className="dnd-sub-sum">
           <span className="dnd-group-chev" aria-hidden="true" />
-          <span className="dnd-sub-label">{stripStruck(m[1])}</span>
+          <span className="dnd-sub-label">{renderInline(label)}</span>
         </summary>
-        <div className="dnd-sub-body">{renderInline(m[2])}</div>
+        <div className="dnd-sub-body">
+          {body !== '' && <div>{renderInline(body)}</div>}
+          {item.kids.map((kid, j) => <div key={j} className="dnd-ov-li">{renderInline(kid)}</div>)}
+        </div>
       </details>
     );
   }
-  return <div key={key} className="dnd-ov-li">{renderInline(item)}</div>;
+  return <div key={key} className="dnd-ov-li">{renderInline(body)}</div>;
 }
 
 function renderDescBlock(b: DescBlock, i: number): JSX.Element {
   if (b.kind === 'list') {
     return <div key={i} className="dnd-subs">{b.items.map((it, j) => renderListItem(it, j))}</div>;
   }
+  if (b.kind === 'sub') return <h3 key={i} className="dnd-ov-h3">{renderInline(b.text)}</h3>;
   return (
     <p key={i} className="dnd-ov-p">
       {b.lines.map((ln, j) => <span key={j}>{j > 0 && <br />}{renderInline(ln)}</span>)}
@@ -134,7 +112,7 @@ function renderDescription(text: string): JSX.Element {
           <details key={i} className="dnd-group">
             <summary className="dnd-group-sum">
               <span className="dnd-group-chev" aria-hidden="true" />
-              <span className="dnd-group-name">{stripStruck(sec.heading)}</span>
+              <span className="dnd-group-name">{renderInline(sec.heading)}</span>
             </summary>
             <div className="dnd-ov-body">{sec.blocks.map(renderDescBlock)}</div>
           </details>

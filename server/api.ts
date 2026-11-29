@@ -745,7 +745,7 @@ export function createApi(): ApiHandler {
       const { discoveryStatus, discoveryStartedAt, readDiscoveryDoc, writeDiscoveryDoc, hasHtmlArtifact, htmlArtifactPath, listMeetings } = await import('./discovery-store');
       const { getWorkItem } = await import('./ado');
       const { downloadAttachment } = await import('./ado-client');
-      const { htmlToText } = await import('./html-preview');
+      const { boardTextToMarkup } = await import('./board-text');
       const { extractImages, rewriteImageUrls, imagesDir, isSafeImageName } = await import('./discovery-images');
       const { isDiscoveryStoryTitle, discoveryDayStage, discoveryDayLabel } = await import('./discovery');
       const { readdirSync } = await import('node:fs');
@@ -841,7 +841,7 @@ export function createApi(): ApiHandler {
         try {
           const wi = await getWorkItem(id);
           featureState = wi.state;
-          featureDescription = htmlToText(wi.description);
+          featureDescription = boardTextToMarkup(wi.description);
           children = wi.children.map(c => ({ id: c.id, title: c.title, type: c.type, state: c.state }));
 
           // Cache any embedded ADO images into the feature folder, then point
