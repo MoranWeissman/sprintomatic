@@ -44,7 +44,10 @@ function renderInline(s: string): (string | JSX.Element)[] {
     .filter(part => part !== '')
     .map((part, i) => {
       if (/^\*\*[^*]+\*\*$/.test(part)) return <strong key={i}>{part.slice(2, -2)}</strong>;
-      if (/^`[^`]+`$/.test(part)) return <code key={i} className="dnd-code">{part.slice(1, -1)}</code>;
+      if (/^`[^`]+`$/.test(part)) {
+        const code = part.slice(1, -1);
+        return <code key={i} className={`dnd-code${code.length <= 48 ? ' is-short' : ''}`}>{code}</code>;
+      }
       const img = part.match(/^!\[([^\]]*)\]\(([^)]+)\)$/);
       if (img) {
         const [, alt, url] = img;
@@ -67,9 +70,24 @@ function renderInline(s: string): (string | JSX.Element)[] {
 /** A bullet like "**Label:** long text", or one with bullets under it, becomes
  *  its own collapsible sub-topic: the label is the summary, the rest hides
  *  until opened. Closed by default, same as the sections above it. Plain
- *  bullets stay a simple row. */
-function renderListItem(item: DescItem, key: number): JSX.Element {
+ *  bullets stay a simple row.
+ *
+ *  Inside a part that is already a fold-out ("Action 1: Start Migration"), a
+ *  second fold-out in a fold-out is too much: a labeled bullet shows as a
+ *  small label with its text and bullets right under it. */
+function renderListItem(item: DescItem, key: number, inPart: boolean): JSX.Element {
   const { label, body } = bulletParts(item);
+  if (label !== null && inPart) {
+    return (
+      <div key={key} className="dnd-kv">
+        <div className="dnd-kv-label">{renderInline(label)}</div>
+        {body !== '' && <div className="dnd-kv-text">{renderInline(body)}</div>}
+        {item.kids.length > 0 && (
+          <ul className="dnd-list">{item.kids.map((kid, j) => <li key={j}>{renderInline(kid)}</li>)}</ul>
+        )}
+      </div>
+    );
+  }
   if (label !== null) {
     return (
       <details key={key} className="dnd-sub">
@@ -79,19 +97,44 @@ function renderListItem(item: DescItem, key: number): JSX.Element {
         </summary>
         <div className="dnd-sub-body">
           {body !== '' && <div>{renderInline(body)}</div>}
-          {item.kids.map((kid, j) => <div key={j} className="dnd-ov-li">{renderInline(kid)}</div>)}
+          {item.kids.length > 0 && (
+            <ul className="dnd-list">{item.kids.map((kid, j) => <li key={j}>{renderInline(kid)}</li>)}</ul>
+          )}
         </div>
       </details>
     );
   }
-  return <div key={key} className="dnd-ov-li">{renderInline(body)}</div>;
+  return <li key={key}>{renderInline(body)}</li>;
 }
 
-function renderDescBlock(b: DescBlock, i: number): JSX.Element {
-  if (b.kind === 'list') {
-    return <div key={i} className="dnd-subs">{b.items.map((it, j) => renderListItem(it, j))}</div>;
+/** A list: plain bullets next to each other sit in one tight list; labeled
+ *  ones break it up. */
+function renderList(items: DescItem[], key: number, inPart: boolean): JSX.Element {
+  const out: JSX.Element[] = [];
+  let run: JSX.Element[] = [];
+  const flush = () => { if (run.length) { out.push(<ul key={`l${out.length}`} className="dnd-list">{run}</ul>); run = []; } };
+  items.forEach((it, j) => {
+    const el = renderListItem(it, j, inPart);
+    if (el.type === 'li') run.push(el); else { flush(); out.push(el); }
+  });
+  flush();
+  return <div key={key} className="dnd-subs">{out}</div>;
+}
+
+function renderDescBlock(b: DescBlock, i: number, inPart = false): JSX.Element {
+  if (b.kind === 'list') return renderList(b.items, i, inPart);
+  if (b.kind === 'group') {
+    // One part of a long section: a fold-out like a labeled bullet, closed by default.
+    return (
+      <details key={i} className="dnd-sub">
+        <summary className="dnd-sub-sum">
+          <span className="dnd-group-chev" aria-hidden="true" />
+          <span className="dnd-sub-label">{renderInline(b.title)}</span>
+        </summary>
+        <div className="dnd-sub-body dnd-part-body">{b.blocks.map((x, j) => renderDescBlock(x, j, true))}</div>
+      </details>
+    );
   }
-  if (b.kind === 'sub') return <h3 key={i} className="dnd-ov-h3">{renderInline(b.text)}</h3>;
   return (
     <p key={i} className="dnd-ov-p">
       {b.lines.map((ln, j) => <span key={j}>{j > 0 && <br />}{renderInline(ln)}</span>)}
@@ -105,7 +148,7 @@ function renderDescription(text: string): JSX.Element {
     <>
       {sections.map((sec, i) => {
         if (sec.heading === null) {
-          return <div key={i} className="dnd-ov-intro">{sec.blocks.map(renderDescBlock)}</div>;
+          return <div key={i} className="dnd-ov-intro">{sec.blocks.map((b, j) => renderDescBlock(b, j))}</div>;
         }
         // Closed by default — you open the topic you want to read.
         return (
@@ -114,7 +157,7 @@ function renderDescription(text: string): JSX.Element {
               <span className="dnd-group-chev" aria-hidden="true" />
               <span className="dnd-group-name">{renderInline(sec.heading)}</span>
             </summary>
-            <div className="dnd-ov-body">{sec.blocks.map(renderDescBlock)}</div>
+            <div className="dnd-ov-body">{sec.blocks.map((b, j) => renderDescBlock(b, j))}</div>
           </details>
         );
       })}

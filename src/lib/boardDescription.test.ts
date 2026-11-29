@@ -8,10 +8,18 @@ describe('parseDescription', () => {
     expect(s[2].blocks).toEqual([{ kind: 'list', items: [{ text: 'a', kids: [] }, { text: 'b', kids: [] }] }]);
   });
 
-  it('with numbered headings, plain bold lines become sub-headings inside the card', () => {
-    const s = parseDescription('**1. Requirements**\n\n**Action 1: Start**\n\n- step\n\n**Action 2: Finish**\n\n**2. Questions**');
+  it('with numbered headings, each plain bold line starts a part that holds what follows', () => {
+    const s = parseDescription('**1. Requirements**\n\nLead.\n\n**Action 1: Start**\n\n- step\n\nNote.\n\n**Action 2: Finish**\n\n**2. Questions**\n\n- why');
     expect(s.map(x => x.heading)).toEqual(['Requirements', 'Questions']);
-    expect(s[0].blocks.map(b => b.kind)).toEqual(['sub', 'list', 'sub']);
+    expect(s[0].blocks).toEqual([
+      { kind: 'para', lines: ['Lead.'] },
+      { kind: 'group', title: 'Action 1: Start', blocks: [
+        { kind: 'list', items: [{ text: 'step', kids: [] }] },
+        { kind: 'para', lines: ['Note.'] },
+      ] },
+      { kind: 'group', title: 'Action 2: Finish', blocks: [] },
+    ]);
+    expect(s[1].blocks).toEqual([{ kind: 'list', items: [{ text: 'why', kids: [] }] }]);
   });
 
   it('without numbered headings, every bold line is a card', () => {

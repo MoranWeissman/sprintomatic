@@ -6,8 +6,10 @@
  * nested level.
  *
  * Headings: when the author numbered some of them ("1. Executive Summary"),
- * only the numbered ones start a card, and the plain bold lines between them
- * become sub-headings inside that card. Otherwise every heading starts a card.
+ * only the numbered ones start a card, and each plain bold line between them
+ * starts a part inside that card ("Action 1: Start Migration"): a fold-out
+ * that holds everything up to the next bold line. Otherwise every heading
+ * starts a card.
  */
 
 export interface DescItem { text: string; kids: string[] }
@@ -15,7 +17,7 @@ export interface DescItem { text: string; kids: string[] }
 export type DescBlock =
   | { kind: 'para'; lines: string[] }
   | { kind: 'list'; items: DescItem[] }
-  | { kind: 'sub'; text: string };
+  | { kind: 'group'; title: string; blocks: DescBlock[] };
 
 export interface DescSection { heading: string | null; blocks: DescBlock[] }
 
@@ -30,11 +32,13 @@ export function parseDescription(text: string): DescSection[] {
 
   const sections: DescSection[] = [];
   let cur: DescSection = { heading: null, blocks: [] };
+  // Where new blocks go: the open part inside the card, or the card itself.
+  let into: DescBlock[] = cur.blocks;
   let para: string[] = [];
   let items: DescItem[] = [];
 
-  const flushPara = () => { if (para.length) { cur.blocks.push({ kind: 'para', lines: para }); para = []; } };
-  const flushList = () => { if (items.length) { cur.blocks.push({ kind: 'list', items }); items = []; } };
+  const flushPara = () => { if (para.length) { into.push({ kind: 'para', lines: para }); para = []; } };
+  const flushList = () => { if (items.length) { into.push({ kind: 'list', items }); items = []; } };
   const pushSection = () => { if (cur.heading !== null || cur.blocks.length) sections.push(cur); };
 
   for (const raw of text.split('\n')) {
@@ -47,8 +51,11 @@ export function parseDescription(text: string): DescSection[] {
         pushSection();
         // Drop the author's "N." — each topic is its own card, the number is noise.
         cur = { heading: heading.replace(NUMBERED, ''), blocks: [] };
+        into = cur.blocks;
       } else {
-        cur.blocks.push({ kind: 'sub', text: heading });
+        const group: DescBlock = { kind: 'group', title: heading, blocks: [] };
+        cur.blocks.push(group);
+        into = group.blocks;
       }
       continue;
     }
