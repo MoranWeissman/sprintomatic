@@ -1,9 +1,5 @@
-export interface SprintContext {
-  startDate: Date;
-  totalDays: number;
-  /** The user's working weekdays (0=Sun … 6=Sat), from the server. */
-  workingDays: number[];
-}
+import type { SprintContext } from '../../server/sprint-days';
+export type { SprintContext, SprintDay } from '../../server/sprint-days';
 
 export interface RunningTask {
   id: string;
@@ -35,14 +31,4 @@ export interface DashboardData {
   running: RunningTask[];
   doneToday: DoneTask[];
   upNext: UpNextTask[];
-}
-
-export interface SprintDay {
-  index: number;
-  label: string;
-  state: 'past' | 'today' | 'future';
-  /** True for a day outside the user's working days (off). Rendered grayed. */
-  isOff: boolean;
-  /** "Tuesday 12 November", so two same letters can be told apart. */
-  dateLabel: string;
 }

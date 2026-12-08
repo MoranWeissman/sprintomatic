@@ -1,4 +1,5 @@
 import { sprintDate } from '../../server/sprint-date';
+import { hasBlockedTag, storyDominantState, storySortRank, storyStateLabel, type StoryState } from '../../server/story-state';
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import MarkdownIt from 'markdown-it';
 import {
@@ -1304,7 +1305,7 @@ function FocusTaskDrill({
   const startedAt = task.activeSession ? fmtEventStamp(task.activeSession.startedAt) : '';
   const remaining = task.remainingWork != null ? `${Math.round(task.remainingWork)}h` : 'not set';
   const events = task.recentActivity;
-  const taskBlocked = isBlockedState(task.state) || (task.type === 'Bug' && isBlocked(task.tags));
+  const taskBlocked = isBlockedState(task.state) || (task.type === 'Bug' && hasBlockedTag(task.tags));
   const stateClass = boardStateClass(task.state);
   const isLive = !!task.activeSession;
 
@@ -2185,63 +2186,9 @@ function fmtNum(n: number): string {
   return Number.isInteger(r) ? String(Math.round(r)) : r.toString();
 }
 
-type StoryState = 'going' | 'waiting' | 'done' | 'blocked' | 'empty' | 'moved';
-
-// Stuck first: it is what needs you. Done last, and folded away on Daily.
-const STORY_STATE_ORDER: Record<StoryState, number> = { blocked: 0, going: 1, waiting: 2, empty: 3, moved: 4, done: 5 };
-
-/** Daily order: stuck first (a stuck task counts), then in work, not started, done last. */
-function storySortRank(s: ApiUserStoryGroup): number {
-  const d = storyDominantState(s);
-  if (d !== 'done' && s.counts.blocked > 0) return STORY_STATE_ORDER.blocked;
-  return STORY_STATE_ORDER[d];
-}
-
 function isBlockedState(state: string): boolean {
   const s = state.toLowerCase();
   return s === 'blocked' || s === 'on hold';
-}
-
-function isBlocked(tags: string[] | undefined): boolean {
-  if (!tags) return false;
-  return tags.some(t => t.trim().toLowerCase() === 'blocked');
-}
-
-function storyDominantState(s: ApiUserStoryGroup): StoryState {
-  // State first — Blocked beats live session because we want to surface the block.
-  const ownState = boardStateClass(s.state);
-  if (ownState === 'blocked') return 'blocked';
-  // Story itself closed → whole card is done regardless of leftover tags.
-  // Done has to beat the legacy Blocked-tag fallback below, because stories
-  // unblocked + closed before the workitem_unblock tag-verify fix
-  // (60b9f21) still carry a stale `Blocked` tag and shouldn't read as
-  // blocked when the work is over.
-  if (ownState === 'done') return 'done';
-  // Legacy fallback: tag without state still counts as blocked for
-  // in-flight items (only reachable when state isn't Blocked AND isn't
-  // Done — i.e. waiting/going/empty).
-  if (isBlocked(s.tags)) return 'blocked';
-  // Live session — you're literally working on it now.
-  if (s.hasActiveSession) return 'going';
-  // Every open task sits outside this sprint → not live work in this sprint.
-  if (s.movedTo) return 'moved';
-  // Story itself active → show going even if child tasks haven't been flipped yet.
-  if (ownState === 'going') return 'going';
-  // Otherwise fall back to child task counts.
-  if (s.counts.inProgress > 0) return 'going';
-  if (s.counts.done > 0 && s.counts.upNext === 0 && s.counts.blocked === 0) return 'done';
-  if (s.counts.blocked > 0) return 'blocked';
-  if (s.counts.upNext > 0) return 'waiting';
-  return 'empty';
-}
-
-function storyStateLabel(d: StoryState, movedTo?: string | null): string {
-  if (d === 'moved') return `moved to ${movedTo ?? 'another sprint'}`;
-  if (d === 'going') return 'in work';
-  if (d === 'blocked') return 'stuck';
-  if (d === 'waiting') return 'not started';
-  if (d === 'done') return 'done';
-  return 'no tasks';
 }
 
 /**
@@ -2276,7 +2223,7 @@ function dailyStateClass(state: string, tags?: string[]): string {
   // Done has to beat the legacy Blocked-tag fallback — items closed before
   // the 60b9f21 tag-verify fix can carry a stale `Blocked` tag.
   if (s === 'done' || s === 'closed' || s === 'resolved' || s === 'completed' || s === 'removed') return 'is-done';
-  if (isBlocked(tags)) return 'is-blocked';
+  if (hasBlockedTag(tags)) return 'is-blocked';
   if (s === 'active' || s === 'in progress' || s === 'doing' || s === 'committed') return 'is-going';
   return 'is-waiting';
 }

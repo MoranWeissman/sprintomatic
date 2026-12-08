@@ -211,6 +211,10 @@ replaces. Ask for "the shipped skills" to go back.
   plain text in the local settings file.
 - **The dashboard starts by itself only when you open a chat.** After a computer
   restart, either open a chat or run `npx sprintomatic dashboard`.
+- **Rather stay in the terminal?** Run `npx sprintomatic watch` in a window
+  next to your chat. It shows the Daily view in plain text: the task a chat is
+  on, chats waiting for your answer, what fits in today, and your stories. It
+  updates every 15 seconds. Press `q` to quit.
 - **Changed your settings?** Open a new chat to see the change. A chat that's
   already open still uses the old settings.
 - **Want chats to talk to you a certain way?** Write your own rules in
