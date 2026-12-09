@@ -37,7 +37,7 @@ export function visibleLength(s: string): number {
 }
 
 /** Cut a plain string to `max` columns, with an ellipsis when it was longer. */
-function cut(s: string, max: number): string {
+export function cut(s: string, max: number): string {
   const chars = [...s];
   if (chars.length <= max) return s;
   return max <= 1 ? '…' : `${chars.slice(0, max - 1).join('').trimEnd()}…`;
@@ -67,7 +67,7 @@ export function wrapText(text: string, width: number): string[] {
 }
 
 /** "1h 05m" / "45m" from seconds. */
-function hm(seconds: number): string {
+export function hm(seconds: number): string {
   const min = Math.round(seconds / 60);
   const h = Math.floor(min / 60);
   const m = min % 60;
@@ -75,11 +75,11 @@ function hm(seconds: number): string {
 }
 
 /** 5 → "5h", 1.5 → "1.5h". */
-function hours(n: number): string {
+export function hours(n: number): string {
   return `${Math.round(n * 10) / 10}h`;
 }
 
-function clock(d: Date): string {
+export function clock(d: Date): string {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
@@ -102,7 +102,7 @@ function minutesSince(iso: string, now: Date): number {
 /* --- what goes on screen ------------------------------------------------ */
 
 /** Same pick as the dashboard: every item with a live chat, not done, newest first. */
-function liveItems(data: WatchData): DashboardWorkItem[] {
+export function liveItems(data: WatchData): DashboardWorkItem[] {
   const base = [...data.workItems.inProgress, ...data.workItems.upNext, ...data.workItems.done];
   const seen = new Set(base.map(w => w.id));
   const all = [...base, ...(data.liveOutsideSprint ?? []).filter(w => !seen.has(w.id))];

@@ -96,6 +96,18 @@ describe('buildChatsBlock', () => {
     expect(buildChatsBlock({ rows, now: later(60 + 31 * 60), liveTtys: null, storyFor: noStory }).working).toEqual([]);
   });
 
+  it('lists quiet chats as idle only when asked, so the terminal app can still reach them', () => {
+    const rows = [
+      row({ chatId: 'old-answer', reason: 'finished' }),
+      row({ chatId: 'stopped', state: 'working', reason: null, seen: t0.toISOString() }),
+    ];
+    const now = later(45 * 60);
+    expect(buildChatsBlock({ rows, now, liveTtys: null, storyFor: noStory }).idle).toBeUndefined();
+    const b = buildChatsBlock({ rows, now, liveTtys: null, storyFor: noStory, withIdle: true });
+    expect(b.idle).toMatchObject([{ chatId: 'old-answer', why: 'idle' }, { chatId: 'stopped', why: 'idle' }]);
+    expect([...b.waiting, ...b.finished, ...b.working]).toEqual([]);
+  });
+
   it('every hook moves the last-seen time, even when the state stays', () => {
     const db = new Database(':memory:');
     note(db, 'prompt', t0);

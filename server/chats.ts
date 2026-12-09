@@ -31,10 +31,10 @@ function sessionFolders(): string[] {
   return rows.map(r => r.cwd);
 }
 
-export function chatsNow(now = new Date()): ChatsBlock {
+export function chatsNow(now = new Date(), withIdle = false): ChatsBlock {
   const rootOf = (cwd: string) => repoRootFor(cwd) ?? resolve(cwd);
   const rows = onlySprintChats(readChatRows(getDb(), now), sessionFolders(), rootOf);
-  if (rows.length === 0) return { waiting: [], finished: [], working: [] };
+  if (rows.length === 0) return { waiting: [], finished: [], working: [], ...(withIdle ? { idle: [] } : {}) };
 
   const sessions = listActiveSessions().filter(s => s.cwd && s.cwd.startsWith('/'));
   const sessionRepo = new Map(sessions.map(s => [s.id, repoRootFor(s.cwd!)]));
@@ -66,7 +66,7 @@ export function chatsNow(now = new Date()): ChatsBlock {
     };
   };
 
-  return buildChatsBlock({ rows, now, liveTtys: liveTtys(), storyFor });
+  return buildChatsBlock({ rows, now, liveTtys: liveTtys(), storyFor, withIdle });
 }
 
 /**

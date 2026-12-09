@@ -166,6 +166,9 @@ export interface ChatsBlock {
   /** Ended an answer in the last 30 minutes. Shown quietly, never counted. */
   finished: ChatView[];
   working: ChatView[];
+  /** Only when asked for: chats that finished a while ago or went quiet. The
+   *  terminal app lists them, so the user can still send them a message. */
+  idle?: ChatView[];
 }
 
 /**
@@ -189,8 +192,10 @@ export function buildChatsBlock(opts: {
   /** Chat ttys that still have a process; null = can't tell, keep them all. */
   liveTtys: Set<string> | null;
   storyFor: (cwd: string, tty: string | null) => ChatStory;
+  withIdle?: boolean;
 }): ChatsBlock {
   const out: ChatsBlock = { waiting: [], finished: [], working: [] };
+  const idle: ChatView[] = [];
   for (const r of opts.rows) {
     // An iTerm tab closed without Claude saying goodbye: no process left on it.
     if (r.tty && opts.liveTtys && !opts.liveTtys.has(r.tty)) continue;
@@ -211,6 +216,7 @@ export function buildChatsBlock(opts: {
     if (r.state === 'working') {
       const quiet = (opts.now.getTime() - Date.parse(r.seen ?? r.since)) / 60_000;
       if (quiet < WORKING_QUIET_MINUTES) out.working.push(view);
+      else idle.push({ ...view, why: 'idle' });
       continue;
     }
     // The model's own question (session_waiting) counts even after the answer ended.
@@ -220,8 +226,11 @@ export function buildChatsBlock(opts: {
       else out.working.push(view);
     } else if (view.minutes < FINISHED_SHOW_MINUTES) {
       out.finished.push({ ...view, why: 'finished' });
+    } else {
+      // Finished longer ago: just an idle chat.
+      idle.push({ ...view, why: 'idle' });
     }
-    // Finished longer ago: just an idle chat, not shown.
   }
+  if (opts.withIdle) out.idle = idle;
   return out;
 }

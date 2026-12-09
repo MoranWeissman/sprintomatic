@@ -7,6 +7,7 @@
  *   sprintomatic dashboard  the dashboard on http://localhost:7777
  *   sprintomatic demo       the dashboard on a made-up board, http://localhost:7778
  *   sprintomatic watch      the Daily view in the terminal, next to a chat
+ *   sprintomatic control    the same in an app you can drive: chats, stories, messages
  *   sprintomatic guard ...  the session guard hook, and `guard install` to add it
  *   sprintomatic help       what each command does
  *
@@ -22,6 +23,8 @@ const HELP = `sprintomatic: keeps your Azure DevOps sprint up to date while you 
   npx sprintomatic dashboard   open the dashboard on http://localhost:7777
   npx sprintomatic demo        try it on a made-up board, http://localhost:7778
   npx sprintomatic watch       the Daily view in this terminal, next to your chat (q quits)
+  npx sprintomatic control     the terminal app: see your chats, jump to one or send it
+                               a message, look through your stories (Mac + iTerm2 for chats)
   npx sprintomatic guard install
                                add the hook that asks the chat to open a session before edits
   npx sprintomatic             the MCP server. Your AI chat starts this, not you.
@@ -58,6 +61,10 @@ switch (command) {
     break;
   case 'dashboard':
     await import('../server/serve');
+    break;
+  case 'control':
+  case 'tui':
+    await import('./tui');
     break;
   case 'watch':
     await import('./watch');

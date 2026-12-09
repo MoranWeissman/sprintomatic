@@ -240,11 +240,13 @@ export function createApi(): ApiHandler {
     res.end(JSON.stringify(await noticesNow()));
   });
 
-  api.use('/api/chats', async (_req, res) => {
+  // ?idle=1 adds the quiet chats too, for the terminal app.
+  api.use('/api/chats', async (req, res) => {
     const { chatsNow } = await import('./chats');
+    const withIdle = new URL(req.url ?? '/', 'http://localhost').searchParams.get('idle') === '1';
     res.setHeader('Content-Type', 'application/json');
     res.setHeader('Cache-Control', 'no-store');
-    res.end(JSON.stringify(chatsNow()));
+    res.end(JSON.stringify(chatsNow(new Date(), withIdle)));
   });
 
   api.use('/api/workitem/', async (req, res) => {
