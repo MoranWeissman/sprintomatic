@@ -77,9 +77,12 @@ async function load(): Promise<Loaded> {
 
 // ---- the data, as the app needs it ------------------------------------------
 
+/** A board item's name the way the board shows it: its title, then its number. */
+const named = (x: { id: string; title: string }) => `${x.title} (#${x.id})`;
+
 /** What a chat is about, in one line: its board task, else its own title. */
 function chatTopic(c: Chat): string {
-  return c.task ?? c.about?.title ?? tabTitle(c.tabName) ?? c.about?.name ?? 'no title yet';
+  return (c.task && c.taskId ? named({ id: c.taskId, title: c.task }) : c.task) ?? c.about?.title ?? tabTitle(c.tabName) ?? c.about?.name ?? 'no title yet';
 }
 
 /** The chat's own name, else its folder. */
@@ -186,7 +189,9 @@ const ROW_LINES = 3;
  * "…" when there was more. `cut` says something did not fit.
  */
 function wrapMax(text: string, w: number, max: number): { lines: string[]; cut: boolean } {
-  const all = wrapText(text, w);
+  // A board number stays with the word before it, never alone on a line.
+  const GLUE = '\u0001';
+  const all = wrapText(text.replace(/ \(#/g, `${GLUE}(#`), w).map(l => l.replaceAll(GLUE, ' '));
   if (all.length === 0) return { lines: [''], cut: false };
   if (all.length <= max) return { lines: all, cut: all.some(l => len(l) > w) };
   return { lines: [...all.slice(0, max - 1), cut(all.slice(max - 1).join(' '), w)], cut: true };
@@ -289,8 +294,8 @@ function Header({ data, chats, theme, width, now, hints }: {
   const timer: [string, string] = !live
     ? ['no timer on', theme.dim]
     : live.activeSession?.state === 'waiting'
-      ? [`? ${hm(live.localLoggedSeconds)}  ${live.title}`, theme.warn]
-      : [`● ${hm(live.localLoggedSeconds)}  ${live.title}`, go];
+      ? [`? ${hm(live.localLoggedSeconds)}  ${named(live)}`, theme.warn]
+      : [`● ${hm(live.localLoggedSeconds)}  ${named(live)}`, go];
   const info: [string, string, string][] = [
     ['Sprint', sprintLine(data, now), theme.ink],
     ['Today', `${WEEKDAY[now.getDay()]} · ${clock(now)}`, theme.ink],
@@ -330,8 +335,8 @@ function Header({ data, chats, theme, width, now, hints }: {
 
 /** The Now panel's task and story names, wrapped to 2 lines each. */
 const nowNames = (item: DashboardWorkItem, inner: number) => ({
-  task: wrapMax(item.title, inner - 7, 2).lines,
-  story: wrapMax(item.parent?.title ?? 'not under a story', inner - 7, 2).lines,
+  task: wrapMax(named(item), inner - 7, 2).lines,
+  story: wrapMax(item.parent ? named(item.parent) : 'not under a story', inner - 7, 2).lines,
 });
 /** How tall the Now panel is: its two names, the big clock, the box lines. */
 const nowHeight = (item: DashboardWorkItem, inner: number) => {
@@ -486,9 +491,9 @@ function App() {
       const live = liveItems(data).map((t): Row => {
         const chip = classifyBoardState(t.state) === 'blocked' ? { text: 'stuck', ...theme.state.blocked } : { text: '● timer on', ...theme.state.going };
         return {
-          id: `task:${t.id}`, search: `${t.title} ${t.parent?.title ?? ''}`,
-          detail: t.parent ? `${t.title}  ·  story: ${t.parent.title}` : t.title,
-          cells: [{ ...chip, width: 13, pill: true }, { text: t.title, fg: theme.ink }, { text: t.parent?.title ?? '', fg: theme.dim },
+          id: `task:${t.id}`, search: `${named(t)} ${t.parent ? named(t.parent) : ''}`,
+          detail: t.parent ? `${named(t)}  ·  story: ${named(t.parent)}` : named(t),
+          cells: [{ ...chip, width: 13, pill: true }, { text: named(t), fg: theme.ink }, { text: t.parent ? named(t.parent) : '', fg: theme.dim },
             { text: hm(t.localLoggedSeconds), width: 8, fg: theme.ink, right: true }],
         };
       });
@@ -515,11 +520,11 @@ function App() {
           // In the green look a tag's text is black; the squares take the tag's colour instead.
           const squareTone = d === 'going' || d === 'blocked' ? (tone.fg === theme.bg ? tone.bg : tone.fg) : theme.dim;
           return {
-            id: s.id, search: `${s.title} ${storyStateLabel(d, s.movedTo)}`,
-            detail: s.feature && s.feature.id !== s.id ? `${s.title}  ·  feature: ${s.feature.title}` : s.title,
+            id: s.id, search: `${named(s)} ${storyStateLabel(d, s.movedTo)}`,
+            detail: s.feature && s.feature.id !== s.id ? `${named(s)}  ·  feature: ${named(s.feature)}` : named(s),
             cells: [
               { text: storyStateLabel(d, s.movedTo), width: 13, pill: true, ...tone },
-              { text: s.title, fg: d === 'done' ? theme.dim : theme.ink },
+              { text: named(s), fg: d === 'done' ? theme.dim : theme.ink },
               { text: total <= 13 ? '■'.repeat(s.counts.done) + '□'.repeat(total - s.counts.done) : '', width: 13, fg: squareTone },
               { text: `${s.counts.done}/${total}`, width: 6, fg: theme.dim },
               { text: hours(s.remainingHours), width: 8, fg: theme.dim, right: true },
@@ -534,10 +539,10 @@ function App() {
         title: 'tasks', empty: story ? 'No tasks under this story yet.' : 'This story is not in the sprint any more. Esc goes back.',
         columns: [{ title: 'STATE', width: 13 }, { title: 'TASK' }, { title: 'SPENT', width: 8, right: true }, { title: 'GUESS', width: 6, right: true }, { title: 'TIMER', width: 6 }],
         all: (story?.tasks ?? []).map((t): Row => ({
-          id: t.id, search: `${t.title} ${taskChip(t, theme).text}`, detail: t.title,
+          id: t.id, search: `${named(t)} ${taskChip(t, theme).text}`, detail: named(t),
           cells: [
             { ...taskChip(t, theme), width: 13, pill: true },
-            { text: t.title, fg: classifyBoardState(t.state) === 'done' ? theme.dim : theme.ink },
+            { text: named(t), fg: classifyBoardState(t.state) === 'done' ? theme.dim : theme.ink },
             { text: hm(t.localLoggedSeconds), width: 8, fg: theme.ink, right: true },
             { text: t.originalEstimate ? hours(t.originalEstimate) : 'none', width: 6, fg: theme.dim, right: true },
             { text: t.activeSession ? '● on' : '', width: 6, fg: go, bold: true },
@@ -748,13 +753,13 @@ function App() {
   let body: ReactNode = null;
   if (view.kind === 'tasks' && list) {
     const story = data.userStories.find(s => s.id === view.storyId);
-    const head = story ? wrapMax(story.title, inner, 3).lines : [];
+    const head = story ? wrapMax(named(story), inner, 3).lines : [];
     const d = story ? storyDominantState(story) : 'waiting';
     const tone = theme.state[STATE_KIND[d]];
     const total = story ? story.counts.inProgress + story.counts.upNext + story.counts.blocked + story.counts.done : 0;
     const facts = story ? [`${story.counts.done} of ${total} tasks done`,
       `${hours(story.remainingHours)} left of the ${hours(story.totalEstimateHours)} guessed`,
-      ...(story.feature && story.feature.id !== story.id ? [`feature: ${story.feature.title}`] : [])].join(' · ') : '';
+      ...(story.feature && story.feature.id !== story.id ? [`feature: ${named(story.feature)}`] : [])].join(' · ') : '';
     const label = story ? ` ${storyStateLabel(d, story.movedTo)} ` : '';
     // The facts wrap beside the state tag, lined up under each other.
     const factLines = wrapMax(facts, Math.max(8, inner - len(label) - 2), 2).lines;
@@ -794,8 +799,8 @@ function App() {
         {!t && <Text color={theme.dim}>This task is not in the sprint any more. Esc goes back.</Text>}
         {t && chip && (
           <>
-            {field('Task', t.title, theme.ink, 2)}
-            {field('Story', t.parent?.title ?? 'not under a story', theme.ink, 2)}
+            {field('Task', named(t), theme.ink, 2)}
+            {field('Story', t.parent ? named(t.parent) : 'not under a story', theme.ink, 2)}
             <Text><Text color={theme.accent} bold>{'State'.padEnd(9)}</Text><Text color={chip.fg} backgroundColor={chip.bg}>{` ${chip.text} `}</Text></Text>
             {field('Spent', hm(t.localLoggedSeconds))}
             {field('Guess', t.originalEstimate
@@ -827,13 +832,13 @@ function App() {
     const chip = c ? chatChip(c.kind, theme) : null;
     const where = c?.cwd ? c.cwd.replace(homedir(), '~') : c?.repo ?? '';
     const board = task
-      ? `${task.title}  ·  ${hm(task.localLoggedSeconds)} spent${task.originalEstimate ? ` of the ${hours(task.originalEstimate)} guess` : ''}`
-      : c?.task ?? 'no board task picked in this chat';
+      ? `${named(task)}  ·  ${hm(task.localLoggedSeconds)} spent${task.originalEstimate ? ` of the ${hours(task.originalEstimate)} guess` : ''}`
+      : c?.task ? chatTopic(c) : 'no board task picked in this chat';
     const facts = c ? [
       ...field('Folder', where, theme.ink),
       ...field('About', a?.title ?? tabTitle(c.tabName) ?? 'no title yet', a?.title ? theme.ink : theme.dim),
       ...field('Board', board, task || c.task ? theme.ink : theme.dim),
-      ...(task?.parent || c.story ? field('Story', task?.parent?.title ?? c.story ?? '', theme.ink) : []),
+      ...(task?.parent || c.story ? field('Story', task?.parent ? named(task.parent) : c.story ?? '', theme.ink) : []),
       ...(a?.lastAsk ? field('You said', `"${a.lastAsk}"`, theme.ink, 2) : []),
       ...(a?.lastReply ? field('It said', a.lastReply, theme.dim, 3) : []),
     ] : [];
