@@ -29,6 +29,7 @@ import { sprintDate } from '../server/sprint-date';
 import { sprintDays, workingDayCount } from '../server/sprint-days';
 import { classifyBoardState } from '../server/states';
 import { storyDominantState, storySortRank, storyStateLabel, type StoryState } from '../server/story-state';
+import { fitColumns } from '../server/tui/columns';
 import { mergeChats, openChats, readAbout, tabTitle, type Chat, type ChatKind } from '../server/tui/chat-info';
 import { chatPreview, readChatScreen, readyForMessage, sendToChat, type Ready } from '../server/tui/chat-screen';
 import { ROOTS, cursorIndex, entry, matchCommand, matchesFilter, moveCursor, scrollStart, type Entry, type Root, type View } from '../server/tui/nav';
@@ -141,16 +142,17 @@ function sprintLine(data: WatchData, now: Date): string {
 
 // ---- lists ------------------------------------------------------------------
 
-/** One cell of a row. No width = it takes the room that is left. */
+/** One cell of a row. Its width comes from its column. */
 interface Cell extends Tone { text: string; width?: number; bold?: boolean; right?: boolean; pill?: boolean }
-/** `detail` is the row's full text, shown under the list when the cursor is on it. */
-interface Row { id: string; cells: Cell[]; search: string; detail?: string }
+/**
+ * `detail` is the row's full text, shown under the list when the cursor is on
+ * it and the row had to cut something. `alwaysDetail`: it says more, show it anyway.
+ */
+interface Row { id: string; cells: Cell[]; search: string; detail?: string; alwaysDetail?: boolean }
+/** No width = the column is as wide as its text needs (see fitColumns). */
 interface Column { title: string; width?: number; right?: boolean }
 
-function widthsFor(cols: Column[], inner: number): number[] {
-  const fixed = cols.reduce((n, c) => n + (c.width ?? 0), 0) + cols.length - 1;
-  return cols.map(c => c.width ?? Math.max(8, inner - fixed));
-}
+const len = (s: string) => [...s].length;
 
 const fit = (s: string, w: number, right = false) => {
   const c = cut(s, w);
@@ -182,10 +184,18 @@ function List({ title, columns, rows, total, index, filter, empty, theme, width,
   theme: Theme; width: number; height: number;
 }) {
   const inner = width - 4;
-  const widths = widthsFor(columns, inner);
+  const raw = columns.map((c, i) => Math.max(len(c.title), ...rows.map(r => len(r.cells[i]?.text ?? ''))));
+  const fixed = columns.map(c => c.width);
+  const main = raw.indexOf(Math.max(...raw.filter((_, i) => fixed[i] == null)));
+  // The side columns get one space more than their text, so two columns never
+  // read as one. Left out only when leaving it out is what makes the main one fit.
+  const padded = fitColumns(fixed, raw.map((n, i) => (i === main ? n : n + 1)), inner);
+  const tight = fitColumns(fixed, raw, inner);
+  const widths = padded[main] < raw[main] && tight[main] >= raw[main] ? tight : padded;
   // The full text under the list, but only when the row cut it short or it says more.
   const pick = rows[index];
-  const says = pick?.detail && !(pick.detail === pick.cells[1]?.text && [...pick.detail].length <= widths[1]);
+  const cutShort = pick?.cells.some((c, i) => len(c.text) > (c.pill ? widths[i] - 2 : widths[i]));
+  const says = pick?.detail && (cutShort || pick.alwaysDetail);
   const detail = says ? wrapText(pick.detail!, inner - 2).slice(0, 2) : [];
   const extra = detail.length ? detail.length + 1 : 0;
   const h = Math.min(height, Math.max(1, rows.length) + 3 + extra);
@@ -245,7 +255,7 @@ function Header({ data, chats, theme, width, now, hints }: {
   const waiting = chats.filter(c => c.kind === 'waiting').length;
   const showRobot = width >= 66;
   const showHints = width >= 96;
-  const leftW = Math.min(52, width - (showRobot ? 20 : 0) - (showHints ? 36 : 0));
+  const room = width - (showRobot ? 20 : 0) - (showHints ? 36 : 0);
   const go = theme.state.going.fg === theme.bg ? theme.ink : theme.state.going.fg;
   const timer: [string, string] = !live
     ? ['no timer on', theme.dim]
@@ -259,12 +269,19 @@ function Header({ data, chats, theme, width, now, hints }: {
     ['Chats', `${chats.length} open${waiting ? ` · ${waiting} waiting for you` : ''}`, waiting ? theme.warn : theme.ink],
   ];
   if (data.fitsToday) info.push(['Free', `about ${hours(data.fitsToday.freeHours)} free today`, theme.ink]);
+  // As wide as its longest line, so nothing is cut while there is room; the hints sit right after it.
+  const leftW = Math.min(room, Math.max(40, ...info.map(([, v]) => 9 + len(v) + 2)));
   return (
     <Box height={HEADER_ROWS} width={width}>
       <Box flexDirection="column" width={leftW}>
-        {info.map(([k, v, color]) => (
-          <Text key={k} wrap="truncate"><Text color={theme.accent} bold>{`${k}:`.padEnd(8)}</Text><Text color={color}>{cut(v, leftW - 9)}</Text></Text>
-        ))}
+        {info.flatMap(([k, v, color]) => {
+          // The timer's task name may take the spare row when it is too long for one.
+          const lines = k === 'Timer' ? wrapText(v, leftW - 9).slice(0, 1 + HEADER_ROWS - info.length) : [v];
+          if (k === 'Timer' && wrapText(v, leftW - 9).length > lines.length) lines[lines.length - 1] = `${lines[lines.length - 1]} …`;
+          return lines.map((l, i) => (
+            <Text key={`${k}${i}`} wrap="truncate"><Text color={theme.accent} bold>{(i === 0 ? `${k}:` : '').padEnd(8)}</Text><Text color={color}>{cut(l, leftW - 9)}</Text></Text>
+          ));
+        })}
       </Box>
       {showHints && (
         <Box width={36}>
@@ -419,8 +436,6 @@ function App() {
   const go = theme.state.going.fg === theme.bg ? theme.ink : theme.state.going.fg;
 
   // ---- the rows of the list screens ----
-  /** A side column: its full width when there is room, less in a narrow window. */
-  const side = (full: number, taken: number) => Math.max(10, Math.min(full, Math.floor((width - 4 - taken) * 0.35)));
   const listFor = (v: View): (Omit<ListScreen, 'rows' | 'index' | 'total'> & { all: Row[] }) | null => {
     if (!data) return null;
     if (v.kind === 'home') {
@@ -429,7 +444,7 @@ function App() {
         return {
           id: `task:${t.id}`, search: `${t.title} ${t.parent?.title ?? ''}`,
           detail: t.parent ? `${t.title}  ·  story: ${t.parent.title}` : t.title,
-          cells: [{ ...chip, width: 13, pill: true }, { text: t.title, fg: theme.ink }, { text: t.parent?.title ?? '', width: side(24, 24), fg: theme.dim },
+          cells: [{ ...chip, width: 13, pill: true }, { text: t.title, fg: theme.ink }, { text: t.parent?.title ?? '', fg: theme.dim },
             { text: hm(t.localLoggedSeconds), width: 8, fg: theme.ink, right: true }],
         };
       });
@@ -437,11 +452,11 @@ function App() {
         id: `chat:${c.chatId}`, search: `${c.repo} ${c.why ?? ''} ${chatTopic(c)}`,
         detail: `${chatName(c)} ${c.why ?? 'is waiting for you'}  ·  ${chatTopic(c)}`,
         cells: [{ ...chatChip('waiting', theme), width: 13, pill: true }, { text: `${c.why ?? 'waiting for you'} · ${chatTopic(c)}`, fg: theme.ink },
-          { text: c.repo, width: side(24, 24), fg: theme.dim }, { text: age(c.minutes), width: 8, fg: theme.dim, right: true }],
+          { text: c.repo, fg: theme.dim }, { text: age(c.minutes), width: 8, fg: theme.dim, right: true }],
       }));
       return {
         title: 'right now', all: [...asks, ...live],
-        columns: [{ title: 'WHAT', width: 13 }, { title: 'NAME' }, { title: 'STORY OR FOLDER', width: side(24, 24) }, { title: 'TIME', width: 8, right: true }],
+        columns: [{ title: 'WHAT', width: 13 }, { title: 'NAME' }, { title: 'STORY OR FOLDER' }, { title: 'TIME', width: 8, right: true }],
         empty: 'Nothing needs you right now. 2 shows your chats, 3 your stories.',
       };
     }
@@ -489,14 +504,14 @@ function App() {
     if (v.kind === 'chats') {
       return {
         title: 'chats', empty: 'No chats open right now.',
-        columns: [{ title: 'STATE', width: 13 }, { title: 'CHAT', width: side(22, 21) }, { title: 'ABOUT' }, { title: 'LAST', width: 5, right: true }],
+        columns: [{ title: 'STATE', width: 13 }, { title: 'CHAT' }, { title: 'ABOUT' }, { title: 'LAST', width: 5, right: true }],
         all: chats.map((c): Row => {
           const topic = chatTopic(c);
           const about = c.kind === 'waiting' ? `${c.why ?? 'waiting for you'} · ${topic}` : topic;
           return {
             id: c.chatId, search: `${chatName(c)} ${c.repo} ${about}`,
-            detail: c.about?.lastAsk ? `you said: "${c.about.lastAsk}"` : about,
-            cells: [{ ...chatChip(c.kind, theme), width: 13, pill: true }, { text: chatName(c), width: side(22, 21), fg: theme.ink },
+            detail: c.about?.lastAsk ? `you said: "${c.about.lastAsk}"` : about, alwaysDetail: !!c.about?.lastAsk,
+            cells: [{ ...chatChip(c.kind, theme), width: 13, pill: true }, { text: chatName(c), fg: theme.ink },
               { text: about, fg: c.kind === 'idle' ? theme.dim : theme.ink }, { text: age(c.minutes), width: 5, fg: theme.dim, right: true }],
           };
         }),
