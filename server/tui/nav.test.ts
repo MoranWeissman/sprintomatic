@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cursorIndex, matchCommand, matchesFilter, moveCursor, scrollStart } from './nav';
+import { cursorIndex, matchCommand, matchesFilter, moveCursor, rowWindow } from './nav';
 
 const ids = ['a', 'b', 'c', 'd'];
 
@@ -20,15 +20,28 @@ describe('the cursor', () => {
   });
 });
 
-describe('scrollStart', () => {
+describe('rowWindow', () => {
+  const ones = (n: number) => Array.from({ length: n }, () => 1);
+
   it('shows everything when it fits', () => {
-    expect(scrollStart(3, 4, 10)).toBe(0);
+    expect(rowWindow(ones(4), 3, 10)).toEqual({ start: 0, end: 4 });
   });
 
-  it('keeps the cursor in view on a long list', () => {
-    expect(scrollStart(0, 50, 10)).toBe(0);
-    expect(scrollStart(25, 50, 10)).toBe(20);
-    expect(scrollStart(49, 50, 10)).toBe(40);
+  it('keeps the cursor in view on a long list, near the middle', () => {
+    expect(rowWindow(ones(50), 0, 10)).toEqual({ start: 0, end: 10 });
+    expect(rowWindow(ones(50), 25, 10)).toEqual({ start: 20, end: 30 });
+    expect(rowWindow(ones(50), 49, 10)).toEqual({ start: 40, end: 50 });
+  });
+
+  it('counts lines, not rows, when rows wrap', () => {
+    // Rows of 1, 3, 1, 3 and 1 lines, cursor on the 4th, room for 6 lines.
+    expect(rowWindow([1, 3, 1, 3, 1], 3, 6)).toEqual({ start: 2, end: 5 });
+    // A row taller than the room still shows, alone.
+    expect(rowWindow([1, 9, 1], 1, 4)).toEqual({ start: 1, end: 2 });
+  });
+
+  it('gives nothing for an empty list', () => {
+    expect(rowWindow([], 0, 10)).toEqual({ start: 0, end: 0 });
   });
 });
 

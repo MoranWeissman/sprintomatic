@@ -32,7 +32,7 @@ import { storyDominantState, storySortRank, storyStateLabel, type StoryState } f
 import { fitColumns } from '../server/tui/columns';
 import { mergeChats, openChats, readAbout, tabTitle, type Chat, type ChatKind } from '../server/tui/chat-info';
 import { chatPreview, readChatScreen, readyForMessage, sendToChat, type Ready } from '../server/tui/chat-screen';
-import { ROOTS, cursorIndex, entry, matchCommand, matchesFilter, moveCursor, scrollStart, type Entry, type Root, type View } from '../server/tui/nav';
+import { ROOTS, cursorIndex, entry, matchCommand, matchesFilter, moveCursor, rowWindow, type Entry, type Root, type View } from '../server/tui/nav';
 import { CALM, GREEN, bigText, robotRows, type Theme } from '../server/tui/theme';
 import { clock, cut, hm, hours, liveItems, wrapText, type WatchData } from '../server/watch-view';
 
@@ -178,6 +178,28 @@ function Frame({ title, width, height, theme, color, children }: {
   );
 }
 
+/** The most lines one row may take. Longer text ends in "…" and shows in full under the list. */
+const ROW_LINES = 3;
+
+/**
+ * Text broken into lines of `w`, at most `max` of them; the last one ends in
+ * "…" when there was more. `cut` says something did not fit.
+ */
+function wrapMax(text: string, w: number, max: number): { lines: string[]; cut: boolean } {
+  const all = wrapText(text, w);
+  if (all.length === 0) return { lines: [''], cut: false };
+  if (all.length <= max) return { lines: all, cut: all.some(l => len(l) > w) };
+  return { lines: [...all.slice(0, max - 1), cut(all.slice(max - 1).join(' '), w)], cut: true };
+}
+
+/** A cell's text as lines in its column width. Tags and numbers stay on one line. */
+function cellLines(c: Cell, w: number): { lines: string[]; cut: boolean } {
+  if (c.pill || c.right) return { lines: [c.text], cut: len(c.text) > (c.pill ? w - 2 : w) };
+  if (len(c.text) <= w) return { lines: [c.text], cut: false };
+  // Wrapped lines stop one short, so the next column never reads as part of the sentence.
+  return wrapMax(c.text, w - 1, ROW_LINES);
+}
+
 /** A list in a box. The box is only as tall as its rows: no empty cage. */
 function List({ title, columns, rows, total, index, filter, empty, theme, width, height }: {
   title: string; columns: Column[]; rows: Row[]; total: number; index: number; filter: string; empty: string;
@@ -192,37 +214,44 @@ function List({ title, columns, rows, total, index, filter, empty, theme, width,
   const padded = fitColumns(fixed, raw.map((n, i) => (i === main ? n : n + 1)), inner);
   const tight = fitColumns(fixed, raw, inner);
   const widths = padded[main] < raw[main] && tight[main] >= raw[main] ? tight : padded;
-  // The full text under the list, but only when the row cut it short or it says more.
+  // Each row wraps its text inside its columns, so a narrow window shows it all.
+  const laid = rows.map(r => r.cells.map((c, i) => cellLines(c, widths[i])));
+  const heights = laid.map(cells => Math.max(1, ...cells.map(c => c.lines.length)));
+  // The full text under the list, but only when the row still had to cut something, or it says more.
   const pick = rows[index];
-  const cutShort = pick?.cells.some((c, i) => len(c.text) > (c.pill ? widths[i] - 2 : widths[i]));
-  const says = pick?.detail && (cutShort || pick.alwaysDetail);
+  const says = pick?.detail && (laid[index].some(c => c.cut) || pick.alwaysDetail);
   const detail = says ? wrapText(pick.detail!, inner - 2).slice(0, 2) : [];
   const extra = detail.length ? detail.length + 1 : 0;
-  const h = Math.min(height, Math.max(1, rows.length) + 3 + extra);
-  const visible = Math.max(1, h - 3 - extra);
-  const start = scrollStart(index, rows.length, visible);
+  const allLines = heights.reduce((a, b) => a + b, 0);
+  const h = Math.min(height, Math.max(1, allLines) + 3 + extra);
+  const { start, end } = rowWindow(heights, index, Math.max(1, h - 3 - extra));
   const count = filter ? `${rows.length}/${total}` : String(total);
-  const more = rows.length - visible;
+  const some = end - start < rows.length;
   return (
-    <Frame title={`${title} (${count})${more > 0 ? ` · ${start + 1}-${start + visible}` : ''}`} width={width} height={h} theme={theme}>
+    <Frame title={`${title} (${count})${some ? ` · ${start + 1}-${end}` : ''}`} width={width} height={h} theme={theme}>
       <Text wrap="truncate" color={theme.dim} bold>{columns.map((c, i) => fit(c.title, widths[i], c.right)).join(' ')}</Text>
       {rows.length === 0 && <Text color={theme.dim}>{filter ? 'Nothing matches the filter. Esc clears it.' : empty}</Text>}
-      {rows.slice(start, start + visible).map((r, n) => {
+      {rows.slice(start, end).flatMap((r, n) => {
         const on = start + n === index;
         const sel = on ? theme.sel : undefined;
-        return (
-          <Text key={r.id} wrap="truncate">
-            {r.cells.map((c, i) => (
-              <Text key={i}>
-                {/* A state tag keeps its own colour on the cursor row; the rest takes the bar. */}
-                <Text color={c.fg} backgroundColor={c.pill ? c.bg : sel ?? c.bg} bold={c.bold || (on && i === 1)}>
-                  {c.pill ? ` ${fit(c.text, widths[i] - 2)} ` : fit(c.text, widths[i], c.right)}
+        const cells = laid[start + n];
+        return Array.from({ length: heights[start + n] }, (_, line) => (
+          <Text key={`${r.id}:${line}`} wrap="truncate">
+            {r.cells.map((c, i) => {
+              const text = cells[i].lines[line] ?? '';
+              // A state tag keeps its own colour on the cursor row, on its first line only; the rest takes the bar.
+              const tag = c.pill && line === 0;
+              return (
+                <Text key={i}>
+                  <Text color={c.fg} backgroundColor={tag ? c.bg : sel ?? (c.pill ? undefined : c.bg)} bold={c.bold || (on && i === 1)}>
+                    {tag ? ` ${fit(text, widths[i] - 2)} ` : fit(text, widths[i], c.right)}
+                  </Text>
+                  {i < r.cells.length - 1 && <Text backgroundColor={sel}> </Text>}
                 </Text>
-                {i < r.cells.length - 1 && <Text backgroundColor={sel}> </Text>}
-              </Text>
-            ))}
+              );
+            })}
           </Text>
-        );
+        ));
       })}
       {detail.length > 0 && (
         <>
@@ -276,8 +305,7 @@ function Header({ data, chats, theme, width, now, hints }: {
       <Box flexDirection="column" width={leftW}>
         {info.flatMap(([k, v, color]) => {
           // The timer's task name may take the spare row when it is too long for one.
-          const lines = k === 'Timer' ? wrapText(v, leftW - 9).slice(0, 1 + HEADER_ROWS - info.length) : [v];
-          if (k === 'Timer' && wrapText(v, leftW - 9).length > lines.length) lines[lines.length - 1] = `${lines[lines.length - 1]} …`;
+          const lines = k === 'Timer' ? wrapMax(v, leftW - 9, 1 + HEADER_ROWS - info.length).lines : [v];
           return lines.map((l, i) => (
             <Text key={`${k}${i}`} wrap="truncate"><Text color={theme.accent} bold>{(i === 0 ? `${k}:` : '').padEnd(8)}</Text><Text color={color}>{cut(l, leftW - 9)}</Text></Text>
           ));
@@ -300,10 +328,22 @@ function Header({ data, chats, theme, width, now, hints }: {
   );
 }
 
+/** The Now panel's task and story names, wrapped to 2 lines each. */
+const nowNames = (item: DashboardWorkItem, inner: number) => ({
+  task: wrapMax(item.title, inner - 7, 2).lines,
+  story: wrapMax(item.parent?.title ?? 'not under a story', inner - 7, 2).lines,
+});
+/** How tall the Now panel is: its two names, the big clock, the box lines. */
+const nowHeight = (item: DashboardWorkItem, inner: number) => {
+  const n = nowNames(item, inner);
+  return n.task.length + n.story.length + 3 + 2;
+};
+
 function NowBody({ item, theme, inner }: { item: DashboardWorkItem; theme: Theme; inner: number }) {
   const stuck = classifyBoardState(item.state) === 'blocked';
   const guess = item.originalEstimate ?? 0;
   const pct = guess > 0 ? Math.min(100, Math.round((item.localLoggedSeconds / 3600 / guess) * 100)) : null;
+  const names = nowNames(item, inner);
   const big = bigText(hm(item.localLoggedSeconds));
   // The bar takes the room next to the big clock, 30 wide at most.
   const barW = Math.max(8, Math.min(30, inner - 2 - [...big[0]].length - 4));
@@ -313,8 +353,12 @@ function NowBody({ item, theme, inner }: { item: DashboardWorkItem; theme: Theme
   const word = stuck ? ' stuck ' : s.state === 'waiting' ? ' ? waiting for you ' : s.state === 'stale' ? ' chat quiet 2h+ ' : ' ● timer on ';
   return (
     <>
-      <Text wrap="truncate"><Text color={theme.accent} bold>{'task   '}</Text><Text color={theme.ink} bold>{cut(item.title, inner - 7)}</Text></Text>
-      <Text wrap="truncate"><Text color={theme.accent} bold>{'story  '}</Text><Text color={theme.ink}>{item.parent ? cut(item.parent.title, inner - 7) : 'not under a story'}</Text></Text>
+      {names.task.map((l, i) => (
+        <Text key={`t${i}`} wrap="truncate"><Text color={theme.accent} bold>{i === 0 ? 'task   ' : '       '}</Text><Text color={theme.ink} bold>{l}</Text></Text>
+      ))}
+      {names.story.map((l, i) => (
+        <Text key={`s${i}`} wrap="truncate"><Text color={theme.accent} bold>{i === 0 ? 'story  ' : '       '}</Text><Text color={theme.ink}>{l}</Text></Text>
+      ))}
       <Box>
         <Box flexDirection="column" flexShrink={0}>{big.map((r, i) => <Text key={i} color={theme.accent}>{r}</Text>)}</Box>
         <Box flexDirection="column" marginLeft={4} width={barW}>
@@ -527,7 +571,8 @@ function App() {
     return { ...l, rows, total: l.all.length, index: cursorIndex(rows.map(r => r.id), e.pick) };
   };
   const list = listOf(top);
-  const listH = view.kind === 'home' && homeNow ? bodyH - 8 : bodyH;
+  const nowH = homeNow ? nowHeight(homeNow, width - 4) : 0;
+  const listH = view.kind === 'home' ? bodyH - nowH : bodyH;
   const picked = list?.rows[list.index];
 
   // ---- moving around ----
@@ -696,38 +741,43 @@ function App() {
   const inner = width - 4;
   /** A label and its value; a long value wraps under itself, up to `max` lines. */
   const field = (k: string, v: string, color: string = theme.ink, max = 1) => {
-    const lines = wrapText(v, Math.max(8, inner - 10));
-    const shown = lines.slice(0, max);
-    if (lines.length > max) shown[max - 1] = cut(`${shown[max - 1]} …`, inner - 10);
-    return shown.map((l, i) => (
+    return wrapMax(v, Math.max(8, inner - 10), max).lines.map((l, i) => (
       <Text key={`${k}${i}`} wrap="truncate"><Text color={theme.accent} bold>{(i === 0 ? k : '').padEnd(10)}</Text><Text color={color}>{l}</Text></Text>
     ));
   };
   let body: ReactNode = null;
   if (view.kind === 'tasks' && list) {
     const story = data.userStories.find(s => s.id === view.storyId);
-    const head = story ? wrapText(story.title, inner).slice(0, 2) : [];
+    const head = story ? wrapMax(story.title, inner, 3).lines : [];
     const d = story ? storyDominantState(story) : 'waiting';
     const tone = theme.state[STATE_KIND[d]];
     const total = story ? story.counts.inProgress + story.counts.upNext + story.counts.blocked + story.counts.done : 0;
     const facts = story ? [`${story.counts.done} of ${total} tasks done`,
       `${hours(story.remainingHours)} left of the ${hours(story.totalEstimateHours)} guessed`,
-      ...(story.feature && story.feature.id !== story.id ? [`feature: ${story.feature.title}`] : [])].join('  ·  ') : '';
+      ...(story.feature && story.feature.id !== story.id ? [`feature: ${story.feature.title}`] : [])].join(' · ') : '';
+    const label = story ? ` ${storyStateLabel(d, story.movedTo)} ` : '';
+    // The facts wrap beside the state tag, lined up under each other.
+    const factLines = wrapMax(facts, Math.max(8, inner - len(label) - 2), 2).lines;
     body = (
       <>
         {story && (
           <Frame title="story" width={width} theme={theme}>
             {head.map((l, i) => <Text key={i} color={theme.ink} bold wrap="truncate">{l}</Text>)}
-            <Text wrap="truncate"><Text color={tone.fg} backgroundColor={tone.bg}>{` ${storyStateLabel(d, story.movedTo)} `}</Text><Text color={theme.dim}>{`  ${facts}`}</Text></Text>
+            {factLines.map((l, i) => (
+              <Text key={`f${i}`} wrap="truncate">
+                {i === 0 ? <Text color={tone.fg} backgroundColor={tone.bg}>{label}</Text> : ' '.repeat(len(label))}
+                <Text color={theme.dim}>{`  ${l}`}</Text>
+              </Text>
+            ))}
           </Frame>
         )}
-        <List {...list} filter={top.filter} theme={theme} width={width} height={bodyH - (story ? head.length + 3 : 0)} />
+        <List {...list} filter={top.filter} theme={theme} width={width} height={bodyH - (story ? head.length + factLines.length + 2 : 0)} />
       </>
     );
   } else if (view.kind === 'home' && list) {
     body = (
       <>
-        {homeNow && <Frame title="now" width={width} height={8} theme={theme}><NowBody item={homeNow} theme={theme} inner={inner} /></Frame>}
+        {homeNow && <Frame title="now" width={width} height={nowH} theme={theme}><NowBody item={homeNow} theme={theme} inner={inner} /></Frame>}
         <List {...list} filter={top.filter} theme={theme} width={width} height={listH} />
       </>
     );

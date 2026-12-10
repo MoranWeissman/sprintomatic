@@ -36,10 +36,28 @@ export function moveCursor(ids: string[], pick: string | null, step: number): st
   return ids[i];
 }
 
-/** The first row to show so the cursor stays in view, kept near the middle. */
-export function scrollStart(index: number, total: number, visible: number): number {
-  if (total <= visible) return 0;
-  return Math.max(0, Math.min(index - Math.floor(visible / 2), total - visible));
+/**
+ * Which rows fit on screen when a row can be more than one line tall. The
+ * cursor's row always shows, kept near the middle; then as many rows as fit
+ * in `lines`. Gives the first row and one past the last.
+ */
+export function rowWindow(heights: number[], index: number, lines: number): { start: number; end: number } {
+  const n = heights.length;
+  if (n === 0) return { start: 0, end: 0 };
+  let start = Math.max(0, Math.min(index, n - 1));
+  let end = start + 1;
+  let used = heights[start];
+  // Rows above the cursor take up to half the room, the rows below the rest.
+  let above = 0;
+  while (start > 0 && above + heights[start - 1] <= Math.floor(lines / 2) && used + heights[start - 1] <= lines) {
+    start--;
+    above += heights[start];
+    used += heights[start];
+  }
+  while (end < n && used + heights[end] <= lines) used += heights[end++];
+  // At the bottom of the list: fill what is left with rows above.
+  while (start > 0 && used + heights[start - 1] <= lines) used += heights[--start];
+  return { start, end };
 }
 
 /** Every word of the filter must be in the row's text. Case does not matter. */
