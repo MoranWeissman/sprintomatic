@@ -34,7 +34,7 @@ import { fitColumns } from '../server/tui/columns';
 import { mergeChats, openChats, readAbout, tabTitle, type Chat, type ChatKind } from '../server/tui/chat-info';
 import { chatPreview, readChatScreen, readyForMessage, sendToChat, type Ready } from '../server/tui/chat-screen';
 import { ROOTS, cursorIndex, entry, matchCommand, matchesFilter, moveCursor, rowWindow, type Entry, type Root, type View } from '../server/tui/nav';
-import { layoutNotes } from '../server/tui/notes';
+import { NOTE_WIDTH, layoutNotes } from '../server/tui/notes';
 import { CALM, GREEN, bigText, robotRows, type Theme } from '../server/tui/theme';
 import { clock, cut, hm, hours, liveItems, oldCopy, wrapText, type WatchData } from '../server/watch-view';
 
@@ -898,13 +898,18 @@ function App() {
           )}
           <Frame title={notesTitle} width={width} height={L.boxH} theme={theme}>
             {L.total === 0 && <Text color={theme.dim}>No notes on this task yet. A chat writes them as it works.</Text>}
-            {L.lines.map((l, i) => (l.kind === 'day'
-              ? <Text key={i} color={theme.accent} bold wrap="truncate">{l.text}</Text>
-              : (
+            {L.lines.map((l, i) => (l.kind === 'gap' ? <Text key={i}> </Text>
+              : l.kind === 'day' ? (
+                <Text key={i} wrap="truncate">
+                  <Text color={theme.accent} bold>{l.text}</Text>
+                  <Text color={theme.line}>{` ${'─'.repeat(Math.max(0, Math.min(inner, NOTE_WIDTH) - len(l.text) - 1))}`}</Text>
+                </Text>
+              ) : (
                 <Text key={i} wrap="truncate">
                   <Text color={theme.dim}>{l.time.padEnd(7)}</Text>
                   {l.type ? <Text color={kindColor(l.type)} bold>{`${l.type}  `}</Text> : ' '.repeat(l.pad)}
-                  <Text color={theme.ink}>{l.text}</Text>
+                  <Text color={theme.ink} bold>{l.text.slice(0, l.bold)}</Text>
+                  <Text color={theme.ink}>{l.text.slice(l.bold)}</Text>
                 </Text>
               )))}
             <Box flexGrow={1} />
