@@ -5,8 +5,11 @@
  * in, Esc comes back, the path at the bottom says where you are.
  *
  *   home     the task with the timer, and what needs you right now
- *   chats    every chat → its live screen → m types it a message
+ *   chats    every Claude chat open in iTerm2 → what it's on and its live
+ *            screen → m types it a message
  *   stories  every story → its tasks → one task
+ *
+ * What a chat is about comes from server/tui/chat-info.ts.
  *
  * It reads the running dashboard's data (and starts the dashboard when it
  * is down), the same numbers the page shows. Typing into a chat goes
@@ -14,17 +17,19 @@
  * its normal, empty message box.
  */
 import { execFile } from 'node:child_process';
+import { homedir } from 'node:os';
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Box, Text, render, useApp, useInput, useStdout } from 'ink';
 import { useEffect, useState, type ReactNode } from 'react';
-import type { ChatView, ChatsBlock } from '../server/chat-state';
+import type { ChatsBlock } from '../server/chat-state';
 import type { DashboardWorkItem, UserStoryGroup } from '../server/dashboard';
 import { DASHBOARD_PORT, ensureDashboardRunning } from '../server/dashboard-process';
 import { sprintDate } from '../server/sprint-date';
 import { sprintDays, workingDayCount } from '../server/sprint-days';
 import { classifyBoardState } from '../server/states';
 import { storyDominantState, storySortRank, storyStateLabel, type StoryState } from '../server/story-state';
+import { mergeChats, openChats, readAbout, tabTitle, type Chat, type ChatKind } from '../server/tui/chat-info';
 import { chatPreview, readChatScreen, readyForMessage, sendToChat, type Ready } from '../server/tui/chat-screen';
 import { ROOTS, cursorIndex, entry, matchCommand, matchesFilter, moveCursor, scrollStart, type Entry, type Root, type View } from '../server/tui/nav';
 import { CALM, GREEN, bigText, robotRows, type Theme } from '../server/tui/theme';
@@ -37,17 +42,31 @@ const base = `http://localhost:${port}`;
 const WEEKDAY = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const HEADER_ROWS = 6;
 
-type Loaded = { data: WatchData; chats: ChatsBlock | null; stale: boolean } | { problem: string };
+type Loaded = { data: WatchData; chats: Chat[]; stale: boolean } | { problem: string };
+
+/** Every chat open in iTerm2 (and every one the hooks know), with what each is about. */
+async function loadChats(): Promise<Chat[]> {
+  const [block, open] = await Promise.all([
+    fetch(`${base}/api/chats?idle=1&all=1`, { cache: 'no-store' }).then(r => r.json() as Promise<ChatsBlock>).catch(() => null),
+    openChats().catch(() => []),
+  ]);
+  const chats = mergeChats(block, open);
+  const now = Date.now();
+  await Promise.all(chats.map(async c => {
+    if (c.chatId.startsWith('tty:')) return;
+    c.about = await readAbout(c.chatId, c.cwd);
+    // A chat with no row: its age is the last line of its history.
+    if (c.minutes < 0 && c.about?.at) c.minutes = Math.max(0, Math.floor((now - Date.parse(c.about.at)) / 60_000));
+  }));
+  return chats;
+}
 
 async function load(): Promise<Loaded> {
   try {
     const res = await fetch(`${base}/api/dashboard`, { cache: 'no-store', signal: AbortSignal.timeout(30_000) });
     const body = (await res.json()) as WatchData | { error: string; headline?: string; fix?: string };
     if ('error' in body) return { problem: [body.headline, body.error, body.fix].filter(Boolean).join(' ') };
-    const chats = await fetch(`${base}/api/chats?idle=1`, { cache: 'no-store' })
-      .then(r => r.json() as Promise<ChatsBlock>)
-      .catch(() => null);
-    return { data: body, chats, stale: res.headers.get('X-Cache') === 'stale' };
+    return { data: body, chats: await loadChats(), stale: res.headers.get('X-Cache') === 'stale' };
   } catch {
     // Down: start it, like a chat's greeting does. The next round finds it up.
     const started = await ensureDashboardRunning(dirname(dirname(fileURLToPath(import.meta.url))));
@@ -57,15 +76,13 @@ async function load(): Promise<Loaded> {
 
 // ---- the data, as the app needs it ------------------------------------------
 
-type ChatKind = 'waiting' | 'working' | 'finished' | 'idle';
-type Chat = ChatView & { kind: ChatKind };
-
-/** Waiting on you first, then busy, then the rest. */
-function chatList(c: ChatsBlock | null): Chat[] {
-  if (!c) return [];
-  const tag = (list: ChatView[] | undefined, kind: ChatKind) => (list ?? []).map(x => ({ ...x, kind }));
-  return [...tag(c.waiting, 'waiting'), ...tag(c.working, 'working'), ...tag(c.finished, 'finished'), ...tag(c.idle, 'idle')];
+/** What a chat is about, in one line: its board task, else its own title. */
+function chatTopic(c: Chat): string {
+  return c.task ?? c.about?.title ?? tabTitle(c.tabName) ?? c.about?.name ?? 'no title yet';
 }
+
+/** The chat's own name, else its folder. */
+const chatName = (c: Chat) => c.about?.name ?? c.repo;
 
 function storyList(data: WatchData): UserStoryGroup[] {
   return data.userStories
@@ -82,7 +99,7 @@ function taskMap(data: WatchData): Map<string, DashboardWorkItem> {
   return m;
 }
 
-const age = (min: number) => (min < 60 ? `${min}m` : `${Math.floor(min / 60)}h`);
+const age = (min: number) => (min < 0 ? '' : min < 60 ? `${min}m` : min < 48 * 60 ? `${Math.floor(min / 60)}h` : `${Math.floor(min / 1440)}d`);
 
 type Tone = { fg: string; bg?: string };
 
@@ -126,7 +143,8 @@ function sprintLine(data: WatchData, now: Date): string {
 
 /** One cell of a row. No width = it takes the room that is left. */
 interface Cell extends Tone { text: string; width?: number; bold?: boolean; right?: boolean; pill?: boolean }
-interface Row { id: string; cells: Cell[]; search: string }
+/** `detail` is the row's full text, shown under the list when the cursor is on it. */
+interface Row { id: string; cells: Cell[]; search: string; detail?: string }
 interface Column { title: string; width?: number; right?: boolean }
 
 function widthsFor(cols: Column[], inner: number): number[] {
@@ -158,17 +176,25 @@ function Frame({ title, width, height, theme, color, children }: {
   );
 }
 
+/** A list in a box. The box is only as tall as its rows: no empty cage. */
 function List({ title, columns, rows, total, index, filter, empty, theme, width, height }: {
   title: string; columns: Column[]; rows: Row[]; total: number; index: number; filter: string; empty: string;
   theme: Theme; width: number; height: number;
 }) {
   const inner = width - 4;
   const widths = widthsFor(columns, inner);
-  const visible = Math.max(1, height - 3);
+  // The full text under the list, but only when the row cut it short or it says more.
+  const pick = rows[index];
+  const says = pick?.detail && !(pick.detail === pick.cells[1]?.text && [...pick.detail].length <= widths[1]);
+  const detail = says ? wrapText(pick.detail!, inner - 2).slice(0, 2) : [];
+  const extra = detail.length ? detail.length + 1 : 0;
+  const h = Math.min(height, Math.max(1, rows.length) + 3 + extra);
+  const visible = Math.max(1, h - 3 - extra);
   const start = scrollStart(index, rows.length, visible);
   const count = filter ? `${rows.length}/${total}` : String(total);
+  const more = rows.length - visible;
   return (
-    <Frame title={`${title} (${count})`} width={width} height={height} theme={theme}>
+    <Frame title={`${title} (${count})${more > 0 ? ` · ${start + 1}-${start + visible}` : ''}`} width={width} height={h} theme={theme}>
       <Text wrap="truncate" color={theme.dim} bold>{columns.map((c, i) => fit(c.title, widths[i], c.right)).join(' ')}</Text>
       {rows.length === 0 && <Text color={theme.dim}>{filter ? 'Nothing matches the filter. Esc clears it.' : empty}</Text>}
       {rows.slice(start, start + visible).map((r, n) => {
@@ -188,6 +214,12 @@ function List({ title, columns, rows, total, index, filter, empty, theme, width,
           </Text>
         );
       })}
+      {detail.length > 0 && (
+        <>
+          <Text color={theme.line}>{'┄'.repeat(inner)}</Text>
+          {detail.map((l, i) => <Text key={i} color={theme.ink} wrap="truncate"><Text color={theme.accent}>{i === 0 ? '› ' : '  '}</Text>{l}</Text>)}
+        </>
+      )}
     </Frame>
   );
 }
@@ -255,20 +287,23 @@ function NowBody({ item, theme, inner }: { item: DashboardWorkItem; theme: Theme
   const stuck = classifyBoardState(item.state) === 'blocked';
   const guess = item.originalEstimate ?? 0;
   const pct = guess > 0 ? Math.min(100, Math.round((item.localLoggedSeconds / 3600 / guess) * 100)) : null;
-  const fill = pct == null ? 0 : Math.round((pct / 100) * 30);
+  const big = bigText(hm(item.localLoggedSeconds));
+  // The bar takes the room next to the big clock, 30 wide at most.
+  const barW = Math.max(8, Math.min(30, inner - 2 - [...big[0]].length - 4));
+  const fill = pct == null ? 0 : Math.round((pct / 100) * barW);
   const s = item.activeSession!;
   const chip = stuck ? theme.state.blocked : s.state === 'waiting' ? { fg: theme.warn, bg: theme.bar } : theme.state.going;
   const word = stuck ? ' stuck ' : s.state === 'waiting' ? ' ? waiting for you ' : s.state === 'stale' ? ' chat quiet 2h+ ' : ' ● timer on ';
   return (
     <>
-      <Text color={theme.ink} bold wrap="truncate">{cut(item.title, inner)}</Text>
-      <Text color={theme.dim} wrap="truncate">{item.parent ? cut(`in ${item.parent.title}`, inner) : ' '}</Text>
+      <Text wrap="truncate"><Text color={theme.accent} bold>{'task   '}</Text><Text color={theme.ink} bold>{cut(item.title, inner - 7)}</Text></Text>
+      <Text wrap="truncate"><Text color={theme.accent} bold>{'story  '}</Text><Text color={theme.ink}>{item.parent ? cut(item.parent.title, inner - 7) : 'not under a story'}</Text></Text>
       <Box>
-        <Box flexDirection="column">{bigText(hm(item.localLoggedSeconds)).map((r, i) => <Text key={i} color={theme.accent}>{r}</Text>)}</Box>
-        <Box flexDirection="column" marginLeft={4}>
-          <Text><Text color={theme.accent}>{'━'.repeat(fill)}</Text><Text color={theme.line}>{'━'.repeat(30 - fill)}</Text></Text>
-          <Text color={theme.dim}>{pct == null ? 'no guess on this task yet' : `${pct}% of the ${hours(guess)} guess`}</Text>
-          <Text color={chip.fg} backgroundColor={chip.bg}>{word}</Text>
+        <Box flexDirection="column" flexShrink={0}>{big.map((r, i) => <Text key={i} color={theme.accent}>{r}</Text>)}</Box>
+        <Box flexDirection="column" marginLeft={4} width={barW}>
+          <Text><Text color={theme.accent}>{'━'.repeat(fill)}</Text><Text color={theme.line}>{'━'.repeat(barW - fill)}</Text></Text>
+          <Text color={theme.dim} wrap="truncate">{pct == null ? 'no guess on this task yet' : `${pct}% of the ${hours(guess)} guess`}</Text>
+          <Text color={chip.fg} backgroundColor={chip.bg} wrap="truncate">{word}</Text>
         </Box>
       </Box>
     </>
@@ -280,6 +315,7 @@ const KEYS: Hint[] = [
   ['PgUp PgDn', 'a page at a time'],
   ['g  G', 'to the top, to the bottom'],
   ['⏎  →', 'go in'],
+  ['↑ ↓  inside', 'inside a task or chat: the next one, without going back'],
   ['esc  ←', 'come back (or clear the filter)'],
   ['/', 'filter the list'],
   [':', 'go to a screen: :home :chats :stories :q'],
@@ -305,11 +341,11 @@ type Flash = { text: string; good: boolean } | null;
 /** What a list screen shows: its rows after the filter, and where the cursor is. */
 interface ListScreen { title: string; columns: Column[]; rows: Row[]; total: number; index: number; empty: string }
 
-function crumb(v: View, data: WatchData, chats: Chat[], tasks: Map<string, DashboardWorkItem>): string {
+function crumb(v: View, data: WatchData, chats: Chat[], tasks: Map<string, DashboardWorkItem>, max: number): string {
   switch (v.kind) {
-    case 'tasks': return cut(data.userStories.find(s => s.id === v.storyId)?.title ?? 'story', 28);
-    case 'task': return cut(tasks.get(v.taskId)?.title ?? 'task', 28);
-    case 'chat': return chats.find(c => c.chatId === v.chatId)?.repo ?? 'chat';
+    case 'tasks': return cut(data.userStories.find(s => s.id === v.storyId)?.title ?? 'story', max);
+    case 'task': return cut(tasks.get(v.taskId)?.title ?? 'task', max);
+    case 'chat': { const c = chats.find(x => x.chatId === v.chatId); return c ? cut(chatName(c), max) : 'chat'; }
     case 'help': return 'keys';
     default: return v.kind;
   }
@@ -356,7 +392,7 @@ function App() {
   }, [flash]);
 
   const data = 'data' in loaded ? loaded.data : null;
-  const chats = chatList('chats' in loaded ? loaded.chats : null);
+  const chats = 'chats' in loaded ? loaded.chats : [];
   const tasks = data ? taskMap(data) : new Map<string, DashboardWorkItem>();
   const top = stack[stack.length - 1];
   const view = top.view;
@@ -383,6 +419,8 @@ function App() {
   const go = theme.state.going.fg === theme.bg ? theme.ink : theme.state.going.fg;
 
   // ---- the rows of the list screens ----
+  /** A side column: its full width when there is room, less in a narrow window. */
+  const side = (full: number, taken: number) => Math.max(10, Math.min(full, Math.floor((width - 4 - taken) * 0.35)));
   const listFor = (v: View): (Omit<ListScreen, 'rows' | 'index' | 'total'> & { all: Row[] }) | null => {
     if (!data) return null;
     if (v.kind === 'home') {
@@ -390,18 +428,20 @@ function App() {
         const chip = classifyBoardState(t.state) === 'blocked' ? { text: 'stuck', ...theme.state.blocked } : { text: '● timer on', ...theme.state.going };
         return {
           id: `task:${t.id}`, search: `${t.title} ${t.parent?.title ?? ''}`,
-          cells: [{ ...chip, width: 13, pill: true }, { text: t.title, fg: theme.ink }, { text: t.parent?.title ?? '', width: 24, fg: theme.dim },
+          detail: t.parent ? `${t.title}  ·  story: ${t.parent.title}` : t.title,
+          cells: [{ ...chip, width: 13, pill: true }, { text: t.title, fg: theme.ink }, { text: t.parent?.title ?? '', width: side(24, 24), fg: theme.dim },
             { text: hm(t.localLoggedSeconds), width: 8, fg: theme.ink, right: true }],
         };
       });
       const asks = chats.filter(c => c.kind === 'waiting').map((c): Row => ({
-        id: `chat:${c.chatId}`, search: `${c.repo} ${c.why ?? ''}`,
-        cells: [{ ...chatChip('waiting', theme), width: 13, pill: true }, { text: c.why ?? 'waiting for you', fg: theme.ink },
-          { text: c.repo, width: 24, fg: theme.dim }, { text: age(c.minutes), width: 8, fg: theme.dim, right: true }],
+        id: `chat:${c.chatId}`, search: `${c.repo} ${c.why ?? ''} ${chatTopic(c)}`,
+        detail: `${chatName(c)} ${c.why ?? 'is waiting for you'}  ·  ${chatTopic(c)}`,
+        cells: [{ ...chatChip('waiting', theme), width: 13, pill: true }, { text: `${c.why ?? 'waiting for you'} · ${chatTopic(c)}`, fg: theme.ink },
+          { text: c.repo, width: side(24, 24), fg: theme.dim }, { text: age(c.minutes), width: 8, fg: theme.dim, right: true }],
       }));
       return {
         title: 'right now', all: [...asks, ...live],
-        columns: [{ title: 'WHAT', width: 13 }, { title: 'NAME' }, { title: 'WHERE', width: 24 }, { title: 'TIME', width: 8, right: true }],
+        columns: [{ title: 'WHAT', width: 13 }, { title: 'NAME' }, { title: 'STORY OR FOLDER', width: side(24, 24) }, { title: 'TIME', width: 8, right: true }],
         empty: 'Nothing needs you right now. 2 shows your chats, 3 your stories.',
       };
     }
@@ -417,6 +457,7 @@ function App() {
           const squareTone = d === 'going' || d === 'blocked' ? (tone.fg === theme.bg ? tone.bg : tone.fg) : theme.dim;
           return {
             id: s.id, search: `${s.title} ${storyStateLabel(d, s.movedTo)}`,
+            detail: s.feature && s.feature.id !== s.id ? `${s.title}  ·  feature: ${s.feature.title}` : s.title,
             cells: [
               { text: storyStateLabel(d, s.movedTo), width: 13, pill: true, ...tone },
               { text: s.title, fg: d === 'done' ? theme.dim : theme.ink },
@@ -431,10 +472,10 @@ function App() {
     if (v.kind === 'tasks') {
       const story = data.userStories.find(s => s.id === v.storyId);
       return {
-        title: `tasks · ${story?.title ?? 'this story is not in the sprint any more'}`, empty: 'No tasks under this story yet.',
+        title: 'tasks', empty: story ? 'No tasks under this story yet.' : 'This story is not in the sprint any more. Esc goes back.',
         columns: [{ title: 'STATE', width: 13 }, { title: 'TASK' }, { title: 'SPENT', width: 8, right: true }, { title: 'GUESS', width: 6, right: true }, { title: 'TIMER', width: 6 }],
         all: (story?.tasks ?? []).map((t): Row => ({
-          id: t.id, search: `${t.title} ${taskChip(t, theme).text}`,
+          id: t.id, search: `${t.title} ${taskChip(t, theme).text}`, detail: t.title,
           cells: [
             { ...taskChip(t, theme), width: 13, pill: true },
             { text: t.title, fg: classifyBoardState(t.state) === 'done' ? theme.dim : theme.ink },
@@ -447,14 +488,16 @@ function App() {
     }
     if (v.kind === 'chats') {
       return {
-        title: 'chats', empty: 'No chats in your sprint folders right now.',
-        columns: [{ title: 'STATE', width: 13 }, { title: 'FOLDER', width: 22 }, { title: 'DOING' }, { title: 'AGE', width: 5, right: true }],
+        title: 'chats', empty: 'No chats open right now.',
+        columns: [{ title: 'STATE', width: 13 }, { title: 'CHAT', width: side(22, 21) }, { title: 'ABOUT' }, { title: 'LAST', width: 5, right: true }],
         all: chats.map((c): Row => {
-          const doing = c.kind === 'waiting' ? (c.why ?? 'waiting for you') : (c.task ?? c.story ?? 'no task picked');
+          const topic = chatTopic(c);
+          const about = c.kind === 'waiting' ? `${c.why ?? 'waiting for you'} · ${topic}` : topic;
           return {
-            id: c.chatId, search: `${c.repo} ${doing}`,
-            cells: [{ ...chatChip(c.kind, theme), width: 13, pill: true }, { text: c.repo, width: 22, fg: theme.ink },
-              { text: doing, fg: c.kind === 'idle' ? theme.dim : theme.ink }, { text: age(c.minutes), width: 5, fg: theme.dim, right: true }],
+            id: c.chatId, search: `${chatName(c)} ${c.repo} ${about}`,
+            detail: c.about?.lastAsk ? `you said: "${c.about.lastAsk}"` : about,
+            cells: [{ ...chatChip(c.kind, theme), width: 13, pill: true }, { text: chatName(c), width: side(22, 21), fg: theme.ink },
+              { text: about, fg: c.kind === 'idle' ? theme.dim : theme.ink }, { text: age(c.minutes), width: 5, fg: theme.dim, right: true }],
           };
         }),
       };
@@ -478,7 +521,8 @@ function App() {
   const root = (r: Root) => { setStack([entry({ kind: r })]); setMode(null); };
   const back = () => {
     if (top.filter) return setTop({ filter: '' });
-    if (stack.length > 1) setStack(s => s.slice(0, -1));
+    if (stack.length > 1) return setStack(s => s.slice(0, -1));
+    setFlash({ text: 'This is the top. 1 2 3 switch screens, q quits.', good: true });
   };
   const move = (step: number) => {
     if (list) setTop({ pick: moveCursor(list.rows.map(r => r.id), picked?.id ?? null, step) });
@@ -494,14 +538,32 @@ function App() {
     return undefined;
   };
 
+  /** The screen a row of this list opens. */
+  const viewFor = (v: View, id: string): View | null => {
+    if (v.kind === 'home') return id.startsWith('chat:') ? { kind: 'chat', chatId: id.slice(5) } : { kind: 'task', taskId: id.slice(5) };
+    if (v.kind === 'stories') return { kind: 'tasks', storyId: id };
+    if (v.kind === 'tasks') return { kind: 'task', taskId: id };
+    if (v.kind === 'chats') return { kind: 'chat', chatId: id };
+    return null;
+  };
+
+  /** Inside one task or chat, ↑ ↓ go to the one before or after it in the list you came from. */
+  const stepAside = (step: number) => {
+    const parent = stack[stack.length - 2];
+    const pl = parent ? listOf(parent) : null;
+    if (!parent || !pl) return;
+    const ids = pl.rows.map(r => r.id);
+    const here = ids[pl.index] ?? null;
+    const next = moveCursor(ids, here, step);
+    const v = next && next !== here ? viewFor(parent.view, next) : null;
+    if (!v) return setFlash({ text: step < 0 ? 'That was the first one.' : 'That was the last one.', good: true });
+    setPreview(null);
+    setStack(s => [...s.slice(0, -2), { ...parent, pick: next }, entry(v)]);
+  };
+
   const goIn = () => {
-    if (view.kind === 'home' && picked) {
-      const id = picked.id.slice(5);
-      return push(picked.id.startsWith('chat:') ? { kind: 'chat', chatId: id } : { kind: 'task', taskId: id });
-    }
-    if (view.kind === 'stories' && picked) return push({ kind: 'tasks', storyId: picked.id });
-    if (view.kind === 'tasks' && picked) return push({ kind: 'task', taskId: picked.id });
-    if (view.kind === 'chats' && picked) return push({ kind: 'chat', chatId: picked.id });
+    const v = picked ? viewFor(view, picked.id) : null;
+    if (v) return push(v);
     if (view.kind === 'task') {
       const c = chatForTask(view.taskId);
       return c ? push({ kind: 'chat', chatId: c.chatId }) : sorry('No open chat is on this task.');
@@ -585,6 +647,9 @@ function App() {
     if (key.escape || key.leftArrow) return back();
     if (key.return || key.rightArrow) return goIn();
     const page = Math.max(1, listH - 4);
+    if (!list && (view.kind === 'task' || view.kind === 'chat') && (key.upArrow || key.downArrow || input === 'k' || input === 'j')) {
+      return stepAside(key.upArrow || input === 'k' ? -1 : 1);
+    }
     if (key.upArrow || input === 'k') return move(-1);
     if (key.downArrow || input === 'j') return move(1);
     if (key.pageUp) return move(-page);
@@ -608,14 +673,43 @@ function App() {
 
   const roots: Hint[] = [['1', 'home'], ['2', 'chats'], ['3', 'stories'], [':', 'go to'], ['q', 'quit']];
   const hints: Hint[] = view.kind === 'chat'
-    ? [['m', 'message'], ['⏎', 'jump to it'], ['esc', 'back'], ['t', 'look'], ['?', 'all keys'], ...roots]
+    ? [['m', 'message'], ['⏎', 'jump to it'], ['↑↓', 'next one'], ['esc', 'back'], ['?', 'all keys'], ...roots]
     : view.kind === 'task'
-      ? [['⏎', 'its chat'], ['o', 'on the board'], ['esc', 'back'], ['t', 'look'], ['?', 'all keys'], ...roots]
+      ? [['⏎', 'its chat'], ['o', 'on the board'], ['↑↓', 'next one'], ['esc', 'back'], ['?', 'all keys'], ...roots]
       : [['⏎', 'open'], ['esc', 'back'], ['/', 'filter'], view.kind === 'chats' ? ['m', 'message'] : ['o', 'on the board'], ['?', 'all keys'], ...roots];
 
   const inner = width - 4;
+  /** A label and its value; a long value wraps under itself, up to `max` lines. */
+  const field = (k: string, v: string, color: string = theme.ink, max = 1) => {
+    const lines = wrapText(v, Math.max(8, inner - 10));
+    const shown = lines.slice(0, max);
+    if (lines.length > max) shown[max - 1] = cut(`${shown[max - 1]} …`, inner - 10);
+    return shown.map((l, i) => (
+      <Text key={`${k}${i}`} wrap="truncate"><Text color={theme.accent} bold>{(i === 0 ? k : '').padEnd(10)}</Text><Text color={color}>{l}</Text></Text>
+    ));
+  };
   let body: ReactNode = null;
-  if (view.kind === 'home' && list) {
+  if (view.kind === 'tasks' && list) {
+    const story = data.userStories.find(s => s.id === view.storyId);
+    const head = story ? wrapText(story.title, inner).slice(0, 2) : [];
+    const d = story ? storyDominantState(story) : 'waiting';
+    const tone = theme.state[STATE_KIND[d]];
+    const total = story ? story.counts.inProgress + story.counts.upNext + story.counts.blocked + story.counts.done : 0;
+    const facts = story ? [`${story.counts.done} of ${total} tasks done`,
+      `${hours(story.remainingHours)} left of the ${hours(story.totalEstimateHours)} guessed`,
+      ...(story.feature && story.feature.id !== story.id ? [`feature: ${story.feature.title}`] : [])].join('  ·  ') : '';
+    body = (
+      <>
+        {story && (
+          <Frame title="story" width={width} theme={theme}>
+            {head.map((l, i) => <Text key={i} color={theme.ink} bold wrap="truncate">{l}</Text>)}
+            <Text wrap="truncate"><Text color={tone.fg} backgroundColor={tone.bg}>{` ${storyStateLabel(d, story.movedTo)} `}</Text><Text color={theme.dim}>{`  ${facts}`}</Text></Text>
+          </Frame>
+        )}
+        <List {...list} filter={top.filter} theme={theme} width={width} height={bodyH - (story ? head.length + 3 : 0)} />
+      </>
+    );
+  } else if (view.kind === 'home' && list) {
     body = (
       <>
         {homeNow && <Frame title="now" width={width} height={8} theme={theme}><NowBody item={homeNow} theme={theme} inner={inner} /></Frame>}
@@ -628,26 +722,22 @@ function App() {
     const t = tasks.get(view.taskId);
     const chat = chatForTask(view.taskId);
     const chip = t ? taskChip(t, theme) : null;
-    const field = (k: string, v: ReactNode) => (
-      <Text key={k} wrap="truncate"><Text color={theme.accent} bold>{k.padEnd(10)}</Text>{v}</Text>
-    );
     const notes = (t?.recentActivity ?? []).slice(0, 5);
-    const about = t?.descriptionPreview ? wrapText(t.descriptionPreview, inner).slice(0, Math.max(1, bodyH - 16 - notes.length)) : [];
+    const about = t?.descriptionPreview ? wrapText(t.descriptionPreview, inner).slice(0, Math.max(1, bodyH - 18 - notes.length)) : [];
     body = (
-      <Frame title={t ? `task · ${t.title}` : 'task'} width={width} height={bodyH} theme={theme}>
+      <Frame title="task" width={width} theme={theme}>
         {!t && <Text color={theme.dim}>This task is not in the sprint any more. Esc goes back.</Text>}
         {t && chip && (
           <>
-            {field('State', <Text color={chip.fg} backgroundColor={chip.bg}>{` ${chip.text} `}</Text>)}
-            {field('Story', <Text color={theme.ink}>{t.parent?.title ?? 'none'}</Text>)}
-            {field('Spent', <Text color={theme.ink}>{hm(t.localLoggedSeconds)}</Text>)}
-            {field('Guess', <Text color={theme.ink}>{t.originalEstimate
+            {field('Task', t.title, theme.ink, 2)}
+            {field('Story', t.parent?.title ?? 'not under a story', theme.ink, 2)}
+            <Text><Text color={theme.accent} bold>{'State'.padEnd(9)}</Text><Text color={chip.fg} backgroundColor={chip.bg}>{` ${chip.text} `}</Text></Text>
+            {field('Spent', hm(t.localLoggedSeconds))}
+            {field('Guess', t.originalEstimate
               ? `${hours(t.originalEstimate)}${t.remainingWork != null ? ` · ${hours(t.remainingWork)} left on the board` : ''}`
-              : 'no guess yet'}</Text>)}
-            {field('Timer', t.activeSession ? <Text color={go}>● on</Text> : <Text color={theme.dim}>off</Text>)}
-            {field('Chat', chat
-              ? <Text color={theme.ink}>{chat.repo} <Text color={theme.dim}>· ⏎ opens it</Text></Text>
-              : <Text color={theme.dim}>no open chat on it</Text>)}
+              : 'no guess yet')}
+            {field('Timer', t.activeSession ? '● on' : 'off', t.activeSession ? go : theme.dim)}
+            {field('Chat', chat ? `${chatName(chat)} · ⏎ opens it` : 'no open chat on it', chat ? theme.ink : theme.dim)}
             {about.length > 0 && <><Text> </Text><Text color={theme.accent} bold>What it is</Text>{about.map((l, i) => <Text key={i} color={theme.dim}>{l}</Text>)}</>}
             {notes.length > 0 && (
               <>
@@ -667,14 +757,36 @@ function App() {
   } else if (view.kind === 'chat') {
     const c = chatOf(view.chatId);
     const shown = c?.tty && preview?.tty === c.tty ? preview : null;
+    const a = c?.about;
+    const task = c?.taskId ? tasks.get(c.taskId) : undefined;
+    const chip = c ? chatChip(c.kind, theme) : null;
+    const where = c?.cwd ? c.cwd.replace(homedir(), '~') : c?.repo ?? '';
+    const board = task
+      ? `${task.title}  ·  ${hm(task.localLoggedSeconds)} spent${task.originalEstimate ? ` of the ${hours(task.originalEstimate)} guess` : ''}`
+      : c?.task ?? 'no board task picked in this chat';
+    const facts = c ? [
+      ...field('Folder', where, theme.ink),
+      ...field('About', a?.title ?? tabTitle(c.tabName) ?? 'no title yet', a?.title ? theme.ink : theme.dim),
+      ...field('Board', board, task || c.task ? theme.ink : theme.dim),
+      ...(task?.parent || c.story ? field('Story', task?.parent?.title ?? c.story ?? '', theme.ink) : []),
+      ...(a?.lastAsk ? field('You said', `"${a.lastAsk}"`, theme.ink, 2) : []),
+      ...(a?.lastReply ? field('It said', a.lastReply, theme.dim, 3) : []),
+    ] : [];
+    const room = Math.max(2, bodyH - 2 - facts.length - 1 - 1 - 2);
     body = (
-      <Frame title={c ? `${c.repo} · on its screen now` : 'chat'} width={width} height={bodyH} theme={theme}>
+      <Frame title={c ? `chat · ${chatName(c)}` : 'chat'} width={width} height={bodyH} theme={theme}>
         {!c && <Text color={theme.dim}>This chat closed. Esc goes back.</Text>}
+        {c && chip && (
+          <Text><Text color={theme.accent} bold>{'State'.padEnd(9)}</Text><Text color={chip.fg} backgroundColor={chip.bg}>{` ${chip.text} `}</Text>
+            <Text color={theme.dim}>{c.minutes >= 0 ? `  for ${age(c.minutes)}` : ''}{c.why && c.kind === 'waiting' ? `  ·  ${c.why}` : ''}</Text></Text>
+        )}
+        {facts}
+        {c && <Text color={theme.line}>{`┄┄ on its screen now ${'┄'.repeat(Math.max(0, inner - 21))}`}</Text>}
         {c && !c.tty && <Text color={theme.dim}>This chat has no terminal I can find, so I can't show or reach it.</Text>}
         {c?.tty && !shown && <Text color={theme.dim}>Reading its screen…</Text>}
         {shown && (
           <>
-            {shown.lines.slice(-(bodyH - 4)).map((l, i) => <Text key={i} wrap="truncate" color={theme.dim}>{l}</Text>)}
+            {shown.lines.slice(-room).map((l, i) => <Text key={i} wrap="truncate" color={theme.dim}>{l}</Text>)}
             <Box flexGrow={1} />
             {shown.ready.ok
               ? <Text color={go}>✓ Ready for a message: press m</Text>
@@ -685,7 +797,7 @@ function App() {
     );
   } else if (view.kind === 'help') {
     body = (
-      <Frame title="all keys" width={width} height={bodyH} theme={theme}>
+      <Frame title="all keys" width={width} theme={theme}>
         {KEYS.map(([k, v]) => <Text key={k}><Text color={theme.accent} bold>{k.padEnd(12)}</Text><Text color={theme.ink}>{v}</Text></Text>)}
       </Frame>
     );
@@ -693,9 +805,10 @@ function App() {
 
   const target = mode?.kind === 'message' ? chatOf(mode.chatId) : undefined;
   return (
-    <Box flexDirection="column" width={width}>
+    <Box flexDirection="column" width={width} height={Math.max(10, size.h - 1)}>
       <Header data={data} chats={chats} theme={theme} width={width} now={now} hints={hints} />
       {body}
+      <Box flexGrow={1} />
       {mode?.kind === 'message' && (
         <Frame title={`message to ${target?.repo ?? 'chat'}`} width={width} theme={theme} color={theme.accent}>
           <Text color={theme.ink} wrap="truncate">
@@ -709,7 +822,7 @@ function App() {
           const last = i === stack.length - 1;
           return (
             <Text key={i}>
-              <Text color={last ? theme.bg : theme.ink} backgroundColor={last ? theme.accent : theme.bar} bold>{` <${crumb(e.view, data, chats, tasks)}> `}</Text>
+              <Text color={last ? theme.bg : theme.ink} backgroundColor={last ? theme.accent : theme.bar} bold>{` <${crumb(e.view, data, chats, tasks, width >= 120 ? 28 : 18)}> `}</Text>
               <Text> </Text>
             </Text>
           );
@@ -718,7 +831,7 @@ function App() {
         {mode?.kind !== 'filter' && top.filter && <Text color={theme.dim}>/{top.filter}</Text>}
         {mode?.kind === 'command' && <Text color={theme.accent}>:{mode.text}█</Text>}
         {flash && <Text color={flash.good ? theme.accent : theme.warn}>  {flash.text}</Text>}
-        {!flash && !mode && width < 96 && <Text color={theme.dim}>  ? all keys</Text>}
+        {!flash && !mode && <Text color={theme.dim}>  {width < 96 ? '? all keys · ' : ''}esc back · q quit</Text>}
       </Text>
     </Box>
   );

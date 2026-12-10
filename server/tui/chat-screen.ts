@@ -59,6 +59,7 @@ export function chatPreview(screen: string, count: number): string[] {
 const okTty = (tty: string) => /^ttys\d{1,4}$/.test(tty);
 
 // The tty and the text go in as arguments, never pasted into the script.
+// Each script first checks iTerm2 runs: asking a closed one would start it.
 const FIND = `
   on findSession(ttyPath)
     tell application "iTerm2"
@@ -84,6 +85,7 @@ export async function readChatScreen(tty: string): Promise<string | null> {
   if (process.platform !== 'darwin' || !okTty(tty)) return null;
   return osa(`${FIND}
   on run argv
+    if application "iTerm2" is not running then return ""
     set s to findSession("/dev/" & item 1 of argv)
     if s is missing value then return ""
     tell application "iTerm2" to return text of s
@@ -106,6 +108,7 @@ export async function sendToChat(tty: string, text: string): Promise<Ready> {
   // The text first, then Enter on its own: sent together, a chat can take it as a paste.
   const out = await osa(`${FIND}
   on run argv
+    if application "iTerm2" is not running then return ""
     set s to findSession("/dev/" & item 1 of argv)
     if s is missing value then return "gone"
     tell application "iTerm2"

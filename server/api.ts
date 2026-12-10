@@ -240,13 +240,14 @@ export function createApi(): ApiHandler {
     res.end(JSON.stringify(await noticesNow()));
   });
 
-  // ?idle=1 adds the quiet chats too, for the terminal app.
+  // ?idle=1 adds the quiet chats too, ?all=1 chats in every folder: both
+  // for the terminal app.
   api.use('/api/chats', async (req, res) => {
     const { chatsNow } = await import('./chats');
-    const withIdle = new URL(req.url ?? '/', 'http://localhost').searchParams.get('idle') === '1';
+    const q = new URL(req.url ?? '/', 'http://localhost').searchParams;
     res.setHeader('Content-Type', 'application/json');
     res.setHeader('Cache-Control', 'no-store');
-    res.end(JSON.stringify(chatsNow(new Date(), withIdle)));
+    res.end(JSON.stringify(chatsNow(new Date(), q.get('idle') === '1', q.get('all') === '1')));
   });
 
   api.use('/api/workitem/', async (req, res) => {

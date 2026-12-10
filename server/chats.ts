@@ -31,9 +31,14 @@ function sessionFolders(): string[] {
   return rows.map(r => r.cwd);
 }
 
-export function chatsNow(now = new Date(), withIdle = false): ChatsBlock {
+/**
+ * `all` keeps chats in every folder, not only the ones that had a board task.
+ * The terminal app asks for that: it lists every chat the user has open.
+ */
+export function chatsNow(now = new Date(), withIdle = false, all = false): ChatsBlock {
   const rootOf = (cwd: string) => repoRootFor(cwd) ?? resolve(cwd);
-  const rows = onlySprintChats(readChatRows(getDb(), now), sessionFolders(), rootOf);
+  const raw = readChatRows(getDb(), now);
+  const rows = all ? raw : onlySprintChats(raw, sessionFolders(), rootOf);
   if (rows.length === 0) return { waiting: [], finished: [], working: [], ...(withIdle ? { idle: [] } : {}) };
 
   const sessions = listActiveSessions().filter(s => s.cwd && s.cwd.startsWith('/'));
