@@ -34,7 +34,7 @@ import { mergeChats, openChats, readAbout, tabTitle, type Chat, type ChatKind } 
 import { chatPreview, readChatScreen, readyForMessage, sendToChat, type Ready } from '../server/tui/chat-screen';
 import { ROOTS, cursorIndex, entry, matchCommand, matchesFilter, moveCursor, rowWindow, type Entry, type Root, type View } from '../server/tui/nav';
 import { CALM, GREEN, bigText, robotRows, type Theme } from '../server/tui/theme';
-import { clock, cut, hm, hours, liveItems, wrapText, type WatchData } from '../server/watch-view';
+import { clock, cut, hm, hours, liveItems, oldCopy, wrapText, type WatchData } from '../server/watch-view';
 
 const REFRESH_MS = 15_000;
 const PREVIEW_MS = 4_000;
@@ -67,7 +67,7 @@ async function load(): Promise<Loaded> {
     const res = await fetch(`${base}/api/dashboard`, { cache: 'no-store', signal: AbortSignal.timeout(30_000) });
     const body = (await res.json()) as WatchData | { error: string; headline?: string; fix?: string };
     if ('error' in body) return { problem: [body.headline, body.error, body.fix].filter(Boolean).join(' ') };
-    return { data: body, chats: await loadChats(), stale: res.headers.get('X-Cache') === 'stale' };
+    return { data: body, chats: await loadChats(), stale: oldCopy(res) };
   } catch {
     // Down: start it, like a chat's greeting does. The next round finds it up.
     const started = await ensureDashboardRunning(dirname(dirname(fileURLToPath(import.meta.url))));
@@ -437,7 +437,7 @@ function App() {
       if (!alive) return;
       // Keep the last good numbers on screen when one fetch fails.
       setLoaded(prev => ('problem' in l && 'data' in prev ? prev : l));
-      // A stale answer means the server is fetching fresh numbers right now.
+      // An old copy means the server is fetching fresh numbers right now: ask again soon.
       id = setTimeout(() => setNonce(n => n + 1), 'stale' in l && l.stale ? 3000 : REFRESH_MS);
     });
     return () => { alive = false; clearTimeout(id); };

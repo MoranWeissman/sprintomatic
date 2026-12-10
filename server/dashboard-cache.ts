@@ -40,6 +40,15 @@ export const DASHBOARD_DIRTY_KEY = 'dashboard_dirty_at';
  *  noise; a run of them means the dashboard is quietly frozen. */
 const FAILURES_BEFORE_REPORTING = 3;
 
+/**
+ * A copy younger than this is fresh enough: a read serves it and does not ask
+ * the board again. Without it every read started a new board fetch, so a few
+ * terminal apps and browser tabs asking every few seconds kept the board busy
+ * nonstop. Changes made through sprintomatic still show at once: they clear
+ * the copy (invalidateDashboardCache), and the next read waits for real data.
+ */
+let rebuildGapMs = 10_000;
+
 interface CacheEntry {
   payload: DashboardPayload;
   at: number;
@@ -95,7 +104,7 @@ export async function buildDashboardCached(opts: BuildOptions = {}): Promise<Cac
   }
 
   if (entry) {
-    if (!entry.refreshing) {
+    if (!entry.refreshing && Date.now() - entry.at >= rebuildGapMs) {
       entry.refreshing = buildDashboard(opts)
         .then(fresh => {
           cache.set(key, { payload: fresh, at: Date.now(), refreshing: null, failures: 0, lastError: null });
@@ -210,6 +219,11 @@ export function startAutoRefresh(intervalMs: number = AUTO_REFRESH_INTERVAL_MS):
   }, intervalMs);
   // Don't keep the Node process alive just for the timer.
   if (typeof autoRefreshTimer.unref === 'function') autoRefreshTimer.unref();
+}
+
+/** For tests: how young a copy must be to be served without a board fetch. */
+export function setRebuildGapForTests(ms: number): void {
+  rebuildGapMs = ms;
 }
 
 /** For tests: pretend the last read happened this long ago. */

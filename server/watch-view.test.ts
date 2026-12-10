@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { DashboardWorkItem, UserStoryGroup } from './dashboard';
-import { renderWatch, visibleLength, wrapText, type WatchData } from './watch-view';
+import { oldCopy, renderWatch, visibleLength, wrapText, type WatchData } from './watch-view';
 
 // Wednesday 2 December 2026, 10:00 local. The sprint started Sunday 29 November.
 const NOW = new Date(2026, 11, 2, 10, 0);
@@ -151,5 +151,22 @@ describe('wrapText', () => {
   it('breaks on spaces and keeps each line inside the width, not counting ** marks', () => {
     expect(wrapText('one two three four', 9)).toEqual(['one two', 'three', 'four']);
     expect(wrapText('**bold** word', 9)).toEqual(['**bold** word']);
+  });
+});
+
+describe('oldCopy', () => {
+  const res = (cache: string | null, age: number | null) => new Response('{}', {
+    headers: { ...(cache ? { 'X-Cache': cache } : {}), ...(age != null ? { 'X-Cache-Age-Ms': String(age) } : {}) },
+  });
+
+  it('asks again soon only for a copy older than one round', () => {
+    expect(oldCopy(res('stale', 40_000))).toBe(true);
+    expect(oldCopy(res('stale', 4_000))).toBe(false);
+  });
+
+  it('never for a fresh answer, or one that says nothing about its age', () => {
+    expect(oldCopy(res('fresh', 0))).toBe(false);
+    expect(oldCopy(res(null, null))).toBe(false);
+    expect(oldCopy(res('stale', null))).toBe(false);
   });
 });

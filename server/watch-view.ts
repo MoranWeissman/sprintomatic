@@ -239,3 +239,13 @@ export function renderWatch(data: WatchData, now: Date, opts: WatchOptions): str
 
   return out;
 }
+
+/**
+ * The dashboard answered with a copy older than one refresh round, and is
+ * reading the board again right now: worth asking again in a few seconds.
+ * A younger copy waits for the next round; asking on every "stale" answer
+ * made the terminal apps fetch every 3 seconds forever.
+ */
+export function oldCopy(res: Response, roundMs = 15_000): boolean {
+  return res.headers.get('X-Cache') === 'stale' && Number(res.headers.get('X-Cache-Age-Ms')) > roundMs;
+}

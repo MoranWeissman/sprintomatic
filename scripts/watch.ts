@@ -14,7 +14,7 @@
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DASHBOARD_PORT, ensureDashboardRunning } from '../server/dashboard-process';
-import { renderWatch, wrapText, type WatchData } from '../server/watch-view';
+import { oldCopy, renderWatch, wrapText, type WatchData } from '../server/watch-view';
 
 // The same pace as the page: the read comes from the server's cache, so it's cheap.
 const REFRESH_MS = 15_000;
@@ -50,7 +50,7 @@ async function load(): Promise<{ shown: Shown; stale: boolean }> {
       : [body.headline ?? 'The dashboard could not read the board.', body.error, ...(body.fix ? [body.fix] : [])];
     return { shown: { kind: 'problem', lines }, stale: false };
   }
-  return { shown: { kind: 'data', data: body, at: new Date() }, stale: res.headers.get('X-Cache') === 'stale' };
+  return { shown: { kind: 'data', data: body, at: new Date() }, stale: oldCopy(res) };
 }
 
 function screen(): string[] {
@@ -104,7 +104,7 @@ if (once) {
       const got = await load();
       shown = got.shown;
       draw();
-      // The server is reading the board again in the background: pick the
+      // An old copy, and the server is reading the board again: pick the
       // new numbers up soon, not in 15 seconds.
       after = got.stale ? 3000 : after;
     } finally {

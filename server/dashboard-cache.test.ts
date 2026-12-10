@@ -34,6 +34,7 @@ import {
   buildDashboardCached,
   invalidateDashboardCache,
   setLastReadAtForTests,
+  setRebuildGapForTests,
   startAutoRefresh,
   stopAutoRefresh,
   DASHBOARD_DIRTY_KEY,
@@ -56,6 +57,8 @@ beforeEach(() => {
   h.buildCalls = 0;
   h.gate = null;
   h.failNext = 0;
+  // Most tests read again at once and want a rebuild; the gap has its own test.
+  setRebuildGapForTests(0);
 });
 
 describe('buildDashboardCached — stale-while-revalidate', () => {
@@ -104,6 +107,36 @@ describe('buildDashboardCached — stale-while-revalidate', () => {
   });
 
   it('invalidate forces the next read to block on a fresh build', async () => {
+    await buildDashboardCached(); // calls = 1
+    invalidateDashboardCache();
+    const r = await buildDashboardCached();
+    expect(r.cache).toBe('fresh');
+    expect(h.buildCalls).toBe(2);
+  });
+});
+
+describe('a young copy is not fetched again', () => {
+  it('serves a copy under the gap without asking the board, then fetches once it is older', async () => {
+    setRebuildGapForTests(10_000);
+    const now = vi.spyOn(Date, 'now');
+    const t0 = Date.parse('2026-01-05T09:00:00Z');
+    now.mockReturnValue(t0);
+    await buildDashboardCached(); // cold: calls = 1
+    // Many readers in the next few seconds: all served from the copy.
+    for (const sec of [1, 3, 6, 9]) {
+      now.mockReturnValue(t0 + sec * 1000);
+      expect((await buildDashboardCached()).cache).toBe('stale');
+    }
+    expect(h.buildCalls).toBe(1);
+    // Past the gap: one background fetch.
+    now.mockReturnValue(t0 + 11_000);
+    await buildDashboardCached();
+    expect(h.buildCalls).toBe(2);
+    now.mockRestore();
+  });
+
+  it('a change made through sprintomatic still shows at once', async () => {
+    setRebuildGapForTests(10_000);
     await buildDashboardCached(); // calls = 1
     invalidateDashboardCache();
     const r = await buildDashboardCached();
