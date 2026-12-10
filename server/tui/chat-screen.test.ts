@@ -11,6 +11,12 @@ describe('readyForMessage', () => {
     expect(readyForMessage(screen(['❯ ']))).toEqual({ ok: true });
   });
 
+  it('finds the box above a long list of helper agents', () => {
+    const agents = Array.from({ length: 15 }, (_, i) => `  ◯ helper-${i}  ▰▰▰▱▱  ${i}/8`);
+    const text = ['⏺ Working on it.', RULE, '❯ ', RULE, '  ⬆ status', ...agents].join('\n');
+    expect(readyForMessage(text)).toEqual({ ok: true });
+  });
+
   it('takes the grey hint in an empty box as empty', () => {
     expect(readyForMessage(screen(['❯ Try "add a test for the parser"']))).toEqual({ ok: true });
   });

@@ -23,8 +23,8 @@ const HELP = `sprintomatic: keeps your Azure DevOps sprint up to date while you 
   npx sprintomatic dashboard   open the dashboard on http://localhost:7777
   npx sprintomatic demo        try it on a made-up board, http://localhost:7778
   npx sprintomatic watch       the Daily view in this terminal, next to your chat (q quits)
-  npx sprintomatic control     the terminal app: see your chats, jump to one or send it
-                               a message, look through your stories (Mac + iTerm2 for chats)
+  npx sprintomatic control     the terminal app: move through your chats and stories,
+                               send a chat a message (? shows the keys; chats need iTerm2)
   npx sprintomatic guard install
                                add the hook that asks the chat to open a session before edits
   npx sprintomatic             the MCP server. Your AI chat starts this, not you.

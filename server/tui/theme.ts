@@ -15,6 +15,8 @@ export interface Theme {
   line: string;
   warn: string;
   bar: string;
+  /** The cursor bar: the row the arrows are on. */
+  sel: string;
   /** Text and background of each state's tag. */
   state: Record<'going' | 'waiting' | 'blocked' | 'done', { fg: string; bg: string }>;
   /** Colours of the robot's pixels, by the letter in ROBOT. */
@@ -23,7 +25,7 @@ export interface Theme {
 
 export const CALM: Theme = {
   name: 'calm',
-  bg: '#0f1117', ink: '#e5e7eb', dim: '#8b90a0', accent: '#a78bfa', line: '#2d3140', warn: '#fbbf24', bar: '#1a1d27',
+  bg: '#0f1117', ink: '#e5e7eb', dim: '#8b90a0', accent: '#a78bfa', line: '#2d3140', warn: '#fbbf24', bar: '#1a1d27', sel: '#3b3363',
   state: {
     going: { fg: '#4ade80', bg: '#13301f' },
     waiting: { fg: '#9aa0ae', bg: '#1f2330' },
@@ -35,7 +37,7 @@ export const CALM: Theme = {
 
 export const GREEN: Theme = {
   name: 'green',
-  bg: '#010a03', ink: '#3dff6e', dim: '#1f9a44', accent: '#3dff6e', line: '#0f4a22', warn: '#b6ff3d', bar: '#062a12',
+  bg: '#010a03', ink: '#3dff6e', dim: '#1f9a44', accent: '#3dff6e', line: '#0f4a22', warn: '#b6ff3d', bar: '#062a12', sel: '#145c2b',
   state: {
     going: { fg: '#010a03', bg: '#3dff6e' },
     waiting: { fg: '#1f9a44', bg: '#062a12' },

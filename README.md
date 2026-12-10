@@ -216,13 +216,14 @@ replaces. Ask for "the shipped skills" to go back.
   on, chats waiting for your answer, what fits in today, and your stories. It
   updates every 15 seconds. Press `q` to quit.
 - **Want to drive it from the terminal?** Run `npx sprintomatic control`. It
-  has three screens, and Tab moves between them. **Home** shows the task with
-  the timer running and your stories. **Chats** lists your AI chats and shows
-  the end of each one's screen. Press Enter to jump to a chat, or `m` to type
-  it a message. It only types into a chat that shows its normal, empty
-  message box, so it can't answer a permission question for you. **Stories**
-  shows each story's tasks, and `o` opens it on the board. `t` switches to a
-  green look. The chat part needs a Mac and iTerm2.
+  moves like k9s: arrow keys move a cursor bar, Enter goes in, Esc comes back,
+  and the path at the bottom shows where you are. `1` is home (the task with
+  the timer and what needs you), `2` your chats, `3` your stories. Open a
+  story to see its tasks, then a task to see its notes. Open a chat to see its
+  screen live; `m` types it a message. It only types into a chat that shows
+  its normal, empty message box, so it can't answer a permission question for
+  you. `/` filters a list, `o` opens it on the board, `t` switches to a green
+  look, `?` shows every key. The chat part needs a Mac and iTerm2.
 - **Changed your settings?** Open a new chat to see the change. A chat that's
   already open still uses the old settings.
 - **Want chats to talk to you a certain way?** Write your own rules in

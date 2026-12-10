@@ -13,10 +13,11 @@ export type Ready = { ok: true } | { ok: false; why: string };
 const isRule = (l: string) => /^─{10,}/.test(l.trim());
 const isPrompt = (l: string) => /^[❯>](\s|$)/.test(l.trim());
 
-/** Where the chat's message box sits: the line after its top rule, or -1. */
+/** Where the chat's message box sits: its top and bottom rule lines. */
 function findBox(lines: string[]): { top: number; bottom: number } | null {
-  // The box is the last rule pair on the screen; only a status bar sits below it.
-  for (let b = lines.length - 1; b > 0 && b >= lines.length - 12; b--) {
+  // The box is the last rule pair on the screen. Below it sit the status bar
+  // and one line per helper agent running, so look a fair way up.
+  for (let b = lines.length - 1; b > 0 && b >= lines.length - 30; b--) {
     if (!isRule(lines[b])) continue;
     for (let t = b - 1; t >= 0 && t >= b - 12; t--) {
       if (isRule(lines[t])) return isPrompt(lines[t + 1] ?? '') ? { top: t, bottom: b } : null;
