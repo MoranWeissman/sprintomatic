@@ -101,6 +101,12 @@ describe('mergeChats', () => {
     expect(out[0].cwd).toBe('/home/u/code/web-api');
   });
 
+  it('keeps a background chat that holds a task timer, with no terminal to reach', () => {
+    const block: ChatsBlock = { waiting: [], finished: [], working: [view('bg', 'ttys013', { taskId: '100001' }), view('helper', 'ttys014')] };
+    const out = mergeChats(block, [tab('ttys001', 'a')]);
+    expect(out.map(c => [c.chatId, c.taskId, c.tty])).toEqual([['bg', '100001', null], ['a', null, 'ttys001']]);
+  });
+
   it("keeps one row per tab: the one with the chat's own id", () => {
     const block: ChatsBlock = { waiting: [], finished: [view('old', 'ttys001', { minutes: 300 })], working: [], idle: [view('new', 'ttys001')] };
     expect(mergeChats(block, [tab('ttys001', 'new')]).map(c => c.chatId)).toEqual(['new']);

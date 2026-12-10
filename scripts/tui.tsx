@@ -24,6 +24,7 @@ import { Box, Text, render, useApp, useInput, useStdout } from 'ink';
 import { useEffect, useState, type ReactNode } from 'react';
 import type { ChatsBlock } from '../server/chat-state';
 import type { DashboardWorkItem, UserStoryGroup } from '../server/dashboard';
+import type { SessionEvent } from '../server/sessions';
 import { DASHBOARD_PORT, ensureDashboardRunning } from '../server/dashboard-process';
 import { sprintDate } from '../server/sprint-date';
 import { sprintDays, workingDayCount } from '../server/sprint-days';
@@ -33,6 +34,7 @@ import { fitColumns } from '../server/tui/columns';
 import { mergeChats, openChats, readAbout, tabTitle, type Chat, type ChatKind } from '../server/tui/chat-info';
 import { chatPreview, readChatScreen, readyForMessage, sendToChat, type Ready } from '../server/tui/chat-screen';
 import { ROOTS, cursorIndex, entry, matchCommand, matchesFilter, moveCursor, rowWindow, type Entry, type Root, type View } from '../server/tui/nav';
+import { layoutNotes } from '../server/tui/notes';
 import { CALM, GREEN, bigText, robotRows, type Theme } from '../server/tui/theme';
 import { clock, cut, hm, hours, liveItems, oldCopy, wrapText, type WatchData } from '../server/watch-view';
 
@@ -203,6 +205,39 @@ function cellLines(c: Cell, w: number): { lines: string[]; cut: boolean } {
   if (len(c.text) <= w) return { lines: [c.text], cut: false };
   // Wrapped lines stop one short, so the next column never reads as part of the sentence.
   return wrapMax(c.text, w - 1, ROW_LINES);
+}
+
+/**
+ * The task screen's three boxes sized to the screen: the task itself, what
+ * it is (from the board), and its notes, which take the rest of the room.
+ * `from` is the first note shown: PgDn moves it to older ones.
+ */
+function taskLayout(t: DashboardWorkItem, notes: SessionEvent[], from: number, inner: number, bodyH: number, now: Date) {
+  const name = wrapMax(named(t), inner, 2).lines;
+  const story = t.parent ? wrapMax(named(t.parent), inner - 7, 2).lines : null;
+  const barW = Math.max(10, Math.min(30, Math.floor(inner / 3)));
+  const guess = t.originalEstimate ?? 0;
+  const spent = t.localLoggedSeconds;
+  const over = guess > 0 && spent > guess * 3600;
+  const fill = guess > 0 ? Math.min(barW, Math.round((spent / 3600 / guess) * barW)) : 0;
+  const said = guess === 0 ? `${hm(spent)} spent · no guess yet`
+    : over ? `${hm(spent)} spent · ${hm(spent - guess * 3600)} over the ${hours(guess)} guess`
+      : `${hm(spent)} spent of the ${hours(guess)} guess`;
+  const left = t.remainingWork != null ? ` · ${hours(t.remainingWork)} left on the board` : '';
+  const spentLines = wrapMax(said + left, Math.max(8, inner - barW - 2), 2).lines;
+  const topH = name.length + (story?.length ?? 1) + 1 + spentLines.length + 2;
+  // "What it is" gets up to 4 lines, but never squeezes the notes under 6.
+  const aboutMax = Math.max(0, Math.min(4, bodyH - topH - 2 - 6));
+  const about = t.descriptionPreview && aboutMax > 0 ? wrapMax(t.descriptionPreview, inner, aboutMax).lines : [];
+  const aboutH = about.length ? about.length + 2 : 0;
+  const notesH = Math.max(4, bodyH - topH - aboutH);
+  const start = Math.min(from, Math.max(0, notes.length - 1));
+  // Two rows go to the box's edges and one to the "PgDn older notes" line.
+  const laid = layoutNotes(notes, start, inner, notesH - 3, now);
+  // When every note fits, the box hugs them: no empty cage.
+  const all = start === 0 && laid.shown === notes.length;
+  const boxH = all ? Math.max(1, laid.lines.length) + 2 : notesH;
+  return { name, story, barW, fill, over, spentLines, about, boxH, start, ...laid, total: notes.length };
 }
 
 /** A list in a box. The box is only as tall as its rows: no empty cage. */
@@ -378,7 +413,7 @@ function NowBody({ item, theme, inner }: { item: DashboardWorkItem; theme: Theme
 
 const KEYS: Hint[] = [
   ['↑ ↓  k j', 'move the cursor'],
-  ['PgUp PgDn', 'a page at a time'],
+  ['PgUp PgDn', 'a page at a time (in a task: its older notes)'],
   ['g  G', 'to the top, to the bottom'],
   ['⏎  →', 'go in'],
   ['↑ ↓  inside', 'inside a task or chat: the next one, without going back'],
@@ -429,6 +464,8 @@ function App() {
   const [mode, setMode] = useState<Mode>(null);
   const [preview, setPreview] = useState<Preview>(null);
   const [flash, setFlash] = useState<Flash>(null);
+  const [noteData, setNoteData] = useState<{ taskId: string; list: SessionEvent[] } | null>(null);
+  const [noteAt, setNoteAt] = useState({ taskId: '', from: 0 });
 
   useEffect(() => {
     let alive = true;
@@ -479,7 +516,22 @@ function App() {
     return () => { alive = false; clearInterval(id); };
   }, [tty, nonce]);
 
+  // The open task's notes, read again on each refresh. Local only: no board call.
+  const noteTask = view.kind === 'task' ? view.taskId : null;
+  useEffect(() => {
+    if (!noteTask) return;
+    let alive = true;
+    void fetch(`${base}/api/workitem/${noteTask}/notes?limit=200`)
+      .then(r => (r.ok ? (r.json() as Promise<{ notes: SessionEvent[] }>) : null))
+      .then(j => { if (alive && j) setNoteData({ taskId: noteTask, list: j.notes }); })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [noteTask, nonce]);
+  // A different task starts at its newest note.
+  useEffect(() => { setNoteAt({ taskId: '', from: 0 }); }, [noteTask]);
+
   const width = Math.max(60, size.w);
+  const inner = width - 4;
   const bodyH = Math.max(8, size.h - HEADER_ROWS - 1 - (mode?.kind === 'message' ? 3 : 0) - 1);
   const homeNow = data ? liveItems(data)[0] : undefined;
   const go = theme.state.going.fg === theme.bg ? theme.ink : theme.state.going.fg;
@@ -579,6 +631,11 @@ function App() {
   const nowH = homeNow ? nowHeight(homeNow, width - 4) : 0;
   const listH = view.kind === 'home' ? bodyH - nowH : bodyH;
   const picked = list?.rows[list.index];
+  const taskHere = view.kind === 'task' ? tasks.get(view.taskId) : undefined;
+  const taskL = view.kind === 'task' && taskHere
+    ? taskLayout(taskHere, noteData?.taskId === view.taskId ? noteData.list : taskHere.recentActivity,
+      noteAt.taskId === view.taskId ? noteAt.from : 0, inner, bodyH, now)
+    : null;
 
   // ---- moving around ----
   const setTop = (patch: Partial<Entry>) => setStack(s => [...s.slice(0, -1), { ...s[s.length - 1], ...patch }]);
@@ -635,7 +692,7 @@ function App() {
     }
     if (view.kind === 'chat') {
       const c = chatOf(view.chatId);
-      if (!c?.tty) return sorry('That chat has no terminal I can find.');
+      if (!c?.tty) return sorry("That chat is not in an iTerm tab, so I can't reach it.");
       void fetch(`${base}/api/chats/jump`, { method: 'POST', body: JSON.stringify({ tty: c.tty }) }).catch(() => {});
     }
   };
@@ -651,7 +708,7 @@ function App() {
 
   const send = async (chatId: string, text: string) => {
     const c = chatOf(chatId);
-    if (!c?.tty) return sorry('That chat has no terminal I can find.');
+    if (!c?.tty) return sorry("That chat is not in an iTerm tab, so I can't reach it.");
     setMode({ kind: 'message', chatId, text, sending: true });
     const result = await sendToChat(c.tty, text);
     if (result.ok) {
@@ -717,6 +774,11 @@ function App() {
     }
     if (key.upArrow || input === 'k') return move(-1);
     if (key.downArrow || input === 'j') return move(1);
+    if (view.kind === 'task' && taskL && (key.pageUp || key.pageDown)) {
+      const older = taskL.start + taskL.shown;
+      const from = key.pageDown ? (older < taskL.total ? older : taskL.start) : Math.max(0, taskL.start - Math.max(1, taskL.shown));
+      return setNoteAt({ taskId: view.taskId, from });
+    }
     if (key.pageUp) return move(-page);
     if (key.pageDown) return move(page);
     if (input === 'g') return move(-Infinity);
@@ -725,7 +787,7 @@ function App() {
     if (input === 'm') {
       const c = chatHere();
       if (!c) return sorry('Pick a chat first: 2 shows your chats.');
-      if (!c.tty) return sorry('That chat has no terminal I can find.');
+      if (!c.tty) return sorry("That chat is not in an iTerm tab, so I can't reach it.");
       if (preview?.tty === c.tty && !preview.ready.ok) return sorry(`Can't type there now: ${preview.ready.why}`);
       return setMode({ kind: 'message', chatId: c.chatId, text: '', sending: false });
     }
@@ -743,7 +805,6 @@ function App() {
       ? [['⏎', 'its chat'], ['o', 'on the board'], ['↑↓', 'next one'], ['esc', 'back'], ['?', 'all keys'], ...roots]
       : [['⏎', 'open'], ['esc', 'back'], ['/', 'filter'], view.kind === 'chats' ? ['m', 'message'] : ['o', 'on the board'], ['?', 'all keys'], ...roots];
 
-  const inner = width - 4;
   /** A label and its value; a long value wraps under itself, up to `max` lines. */
   const field = (k: string, v: string, color: string = theme.ink, max = 1) => {
     return wrapMax(v, Math.max(8, inner - 10), max).lines.map((l, i) => (
@@ -789,41 +850,73 @@ function App() {
   } else if (list) {
     body = <List {...list} filter={top.filter} theme={theme} width={width} height={bodyH} />;
   } else if (view.kind === 'task') {
-    const t = tasks.get(view.taskId);
+    const t = taskHere;
+    const L = taskL;
     const chat = chatForTask(view.taskId);
-    const chip = t ? taskChip(t, theme) : null;
-    const notes = (t?.recentActivity ?? []).slice(0, 5);
-    const about = t?.descriptionPreview ? wrapText(t.descriptionPreview, inner).slice(0, Math.max(1, bodyH - 18 - notes.length)) : [];
-    body = (
-      <Frame title="task" width={width} theme={theme}>
-        {!t && <Text color={theme.dim}>This task is not in the sprint any more. Esc goes back.</Text>}
-        {t && chip && (
-          <>
-            {field('Task', named(t), theme.ink, 2)}
-            {field('Story', t.parent ? named(t.parent) : 'not under a story', theme.ink, 2)}
-            <Text><Text color={theme.accent} bold>{'State'.padEnd(9)}</Text><Text color={chip.fg} backgroundColor={chip.bg}>{` ${chip.text} `}</Text></Text>
-            {field('Spent', hm(t.localLoggedSeconds))}
-            {field('Guess', t.originalEstimate
-              ? `${hours(t.originalEstimate)}${t.remainingWork != null ? ` · ${hours(t.remainingWork)} left on the board` : ''}`
-              : 'no guess yet')}
-            {field('Timer', t.activeSession ? '● on' : 'off', t.activeSession ? go : theme.dim)}
-            {field('Chat', chat ? `${chatName(chat)} · ⏎ opens it` : 'no open chat on it', chat ? theme.ink : theme.dim)}
-            {about.length > 0 && <><Text> </Text><Text color={theme.accent} bold>What it is</Text>{about.map((l, i) => <Text key={i} color={theme.dim}>{l}</Text>)}</>}
-            {notes.length > 0 && (
-              <>
-                <Text> </Text>
-                <Text color={theme.accent} bold>Latest notes</Text>
-                {notes.map(n => (
-                  <Text key={n.id} wrap="truncate" color={theme.dim}>
-                    {clock(new Date(n.createdAt))}  <Text color={theme.ink}>{n.type.padEnd(9)}</Text>{cut(n.text.replace(/\s+/g, ' '), Math.max(8, inner - 17))}
-                  </Text>
-                ))}
-              </>
+    if (!t || !L) {
+      body = <Frame title="task" width={width} theme={theme}><Text color={theme.dim}>This task is not in the sprint any more. Esc goes back.</Text></Frame>;
+    } else {
+      const chip = taskChip(t, theme);
+      const older = L.start + L.shown < L.total;
+      const kindColor = (k: string) => (k === 'blocker' ? theme.warn : k === 'decision' ? theme.accent : theme.dim);
+      const notesTitle = L.total === 0 ? 'notes'
+        : L.shown < L.total ? `notes · ${L.start + 1}–${L.start + L.shown} of ${L.total}` : `notes · ${L.total}`;
+      body = (
+        <>
+          <Frame title="task" width={width} theme={theme}>
+            {L.name.map((l, i) => <Text key={`n${i}`} color={theme.ink} bold wrap="truncate">{l}</Text>)}
+            {(L.story ?? ['not under a story']).map((l, i) => (
+              <Text key={`s${i}`} wrap="truncate">
+                <Text color={theme.accent} bold>{i === 0 ? 'story  ' : '       '}</Text>
+                <Text color={L.story ? theme.ink : theme.dim}>{l}</Text>
+              </Text>
+            ))}
+            <Text wrap="truncate">
+              <Text color={chip.fg} backgroundColor={chip.bg}>{` ${chip.text} `}</Text>
+              <Text>  </Text>
+              {t.activeSession
+                ? <Text color={theme.state.going.fg} backgroundColor={theme.state.going.bg}>{' ● timer on '}</Text>
+                : <Text color={theme.dim}>timer off</Text>}
+              <Text color={theme.dim}>{'  ·  '}</Text>
+              {chat
+                ? <Text color={theme.ink}>{`chat: ${chatName(chat)}`}<Text color={theme.dim}>{'  ⏎ opens it'}</Text></Text>
+                : <Text color={theme.dim}>no open chat on it</Text>}
+            </Text>
+            {L.spentLines.map((l, i) => (
+              <Text key={`b${i}`} wrap="truncate">
+                {i === 0
+                  ? <><Text color={L.over ? theme.warn : theme.accent}>{'━'.repeat(L.fill)}</Text><Text color={theme.line}>{'─'.repeat(L.barW - L.fill)}</Text></>
+                  : ' '.repeat(L.barW)}
+                <Text color={L.over ? theme.warn : theme.ink}>{`  ${l}`}</Text>
+              </Text>
+            ))}
+          </Frame>
+          {L.about.length > 0 && (
+            <Frame title="what it is" width={width} theme={theme}>
+              {L.about.map((l, i) => <Text key={i} color={theme.ink} wrap="truncate">{l}</Text>)}
+            </Frame>
+          )}
+          <Frame title={notesTitle} width={width} height={L.boxH} theme={theme}>
+            {L.total === 0 && <Text color={theme.dim}>No notes on this task yet. A chat writes them as it works.</Text>}
+            {L.lines.map((l, i) => (l.kind === 'day'
+              ? <Text key={i} color={theme.accent} bold wrap="truncate">{l.text}</Text>
+              : (
+                <Text key={i} wrap="truncate">
+                  <Text color={theme.dim}>{l.time.padEnd(7)}</Text>
+                  {l.type ? <Text color={kindColor(l.type)} bold>{`${l.type}  `}</Text> : ' '.repeat(l.pad)}
+                  <Text color={theme.ink}>{l.text}</Text>
+                </Text>
+              )))}
+            <Box flexGrow={1} />
+            {(older || L.start > 0) && (
+              <Text color={theme.dim} wrap="truncate">
+                {[older ? 'PgDn older notes' : '', L.start > 0 ? 'PgUp newer' : ''].filter(Boolean).join('  ·  ')}
+              </Text>
             )}
-          </>
-        )}
-      </Frame>
-    );
+          </Frame>
+        </>
+      );
+    }
   } else if (view.kind === 'chat') {
     const c = chatOf(view.chatId);
     const shown = c?.tty && preview?.tty === c.tty ? preview : null;
@@ -852,7 +945,7 @@ function App() {
         )}
         {facts}
         {c && <Text color={theme.line}>{`┄┄ on its screen now ${'┄'.repeat(Math.max(0, inner - 21))}`}</Text>}
-        {c && !c.tty && <Text color={theme.dim}>This chat has no terminal I can find, so I can't show or reach it.</Text>}
+        {c && !c.tty && <Text color={theme.dim}>This chat is not in an iTerm tab (it may run in the background), so I can't show its screen or reach it.</Text>}
         {c?.tty && !shown && <Text color={theme.dim}>Reading its screen…</Text>}
         {shown && (
           <>

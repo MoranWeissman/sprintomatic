@@ -242,7 +242,11 @@ export function mergeChats(block: ChatsBlock | null, open: OpenChat[]): Chat[] {
   for (const r of ranked) {
     if (!r.tty) { out.push(r); continue; }
     const o = byTty.get(r.tty);
-    if (!o || taken.has(r.tty)) continue;
+    // Not in an iTerm tab: a background helper, so it goes. Unless it holds a
+    // task's timer: then it is a real chat at work (a background chat), just
+    // one this app can't show or reach, so it keeps no terminal.
+    if (!o) { if (r.taskId) out.push({ ...r, tty: null }); continue; }
+    if (taken.has(r.tty)) continue;
     taken.add(r.tty);
     out.push({ ...r, cwd: o.cwd, tabName: o.tabName });
   }

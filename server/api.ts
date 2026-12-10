@@ -253,7 +253,7 @@ export function createApi(): ApiHandler {
   api.use('/api/workitem/', async (req, res) => {
     try {
       const url = new URL(req.url ?? '/', 'http://localhost');
-      const m = url.pathname.match(/^\/(\d+)(?:\/(edit|block|unblock))?/);
+      const m = url.pathname.match(/^\/(\d+)(?:\/(edit|block|unblock|notes))?/);
       if (!m) {
         res.statusCode = 400;
         res.setHeader('Content-Type', 'application/json');
@@ -261,7 +261,18 @@ export function createApi(): ApiHandler {
         return;
       }
       const id = Number(m[1]);
-      const action = m[2]; // 'edit' | 'block' | 'unblock' | undefined
+      const action = m[2]; // 'edit' | 'block' | 'unblock' | 'notes' | undefined
+
+      // The chats' notes on this task, newest first, for the terminal app's
+      // task screen. Local only: no board call. ?limit= caps it (default 50).
+      if (action === 'notes') {
+        const { getRecentEventsMap } = await import('./sessions');
+        const limit = Math.max(1, Math.min(200, Number(url.searchParams.get('limit')) || 50));
+        res.setHeader('Content-Type', 'application/json');
+        res.setHeader('Cache-Control', 'no-store');
+        res.end(JSON.stringify({ notes: getRecentEventsMap([id], limit).get(id) ?? [] }));
+        return;
+      }
 
       if (action === 'block' || action === 'unblock') {
         if (req.method !== 'POST') {

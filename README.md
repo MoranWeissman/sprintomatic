@@ -219,13 +219,13 @@ replaces. Ask for "the shipped skills" to go back.
   moves like k9s: arrow keys move a cursor bar, Enter goes in, Esc comes back,
   and the path at the bottom shows where you are. `1` is home (the task with
   the timer and what needs you), `2` every Claude chat open in iTerm2, `3`
-  your stories. Open a story to see its tasks, then a task to see its notes.
-  Open a chat to see what it's working on (its title, its board task, your
-  last message, its last answer) and its screen live; `m` types it a message.
-  Inside a task or a chat, the up and down arrows go to the next one. It only
-  types into a chat that shows
-  its normal, empty message box, so it can't answer a permission question for
-  you. `/` filters a list, `o` opens it on the board, `t` switches to a green
+  your stories. Open a story to see its tasks, then a task to see its time
+  against the guess and every note the chats wrote on it, by day; PgDn shows
+  older notes. Open a chat to see what it's working on (its title, its board
+  task, your last message, its last answer) and its screen live; `m` types it
+  a message. Inside a task or a chat, the up and down arrows go to the next
+  one. It only types into a chat that shows its normal, empty message box, so
+  it can't answer a permission question for you. `/` filters a list, `o` opens it on the board, `t` switches to a green
   look, `?` shows every key. The chat part needs a Mac and iTerm2.
 - **Changed your settings?** Open a new chat to see the change. A chat that's
   already open still uses the old settings.
