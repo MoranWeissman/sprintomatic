@@ -54,6 +54,10 @@ const server = createServer(async (req, res) => {
     return res.end('The screens are not built yet. Run: npm start');
   }
   res.setHeader('Content-Type', file.type);
+  // Only the dashboard itself and a browser extension (the side panel shows
+  // /panel) may show these pages inside a frame. Any other site framing them
+  // could trick a click on a button here.
+  if (!isAsset) res.setHeader('Content-Security-Policy', "frame-ancestors 'self' chrome-extension:");
   // Built files under assets/ carry a hash in their name, so they never go
   // stale. The page itself must always be fresh, or a rebuild wouldn't show.
   res.setHeader('Cache-Control', isAsset ? 'public, max-age=31536000, immutable' : 'no-store');

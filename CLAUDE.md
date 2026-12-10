@@ -28,14 +28,16 @@ so it stays on the local machine.
 ## The typecheck command is `npm run typecheck`, never bare `tsc`
 
 `tsc --noEmit` in this repo **checks zero files and exits 0.** The root
-`tsconfig.json` is a solution file — `files: []` plus references to the three
-real projects (browser code, the vite config, and `server/` + `mcp/`). A bare
+`tsconfig.json` is a solution file — `files: []` plus references to the four
+real projects (browser code, the vite config, `server/` + `mcp/`, and the
+browser extension in `extension/src`). A bare
 `tsc` reads only that root file, matches no source, and reports success no
 matter how broken the code is.
 
 Only `npm run typecheck` (`tsc -b --noEmit`) checks anything. `npm run build`
 uses the same build mode.
 
-The three configs are split on purpose: the browser code needs DOM types and
-the Node code must not have them. Collapsing them into one would mix the two
+The four configs are split on purpose: the browser code needs DOM types and
+the Node code must not have them, and only the extension gets the `chrome`
+types. Collapsing them into one would mix the two
 ambient type sets. So the split stays, and this note is the guard.

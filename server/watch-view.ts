@@ -7,7 +7,7 @@
  * keys. The rules for a story's word and order, and for the sprint day, are
  * the same ones the dashboard page uses (story-state.ts, sprint-days.ts).
  */
-import type { DashboardPayload, DashboardWorkItem } from './dashboard';
+import type { DashboardPayload } from './dashboard';
 import { displayNameFor } from './display-name';
 import { sprintDate } from './sprint-date';
 import { sprintDays, workingDayCount } from './sprint-days';
@@ -102,7 +102,10 @@ function minutesSince(iso: string, now: Date): number {
 /* --- what goes on screen ------------------------------------------------ */
 
 /** Same pick as the dashboard: every item with a live chat, not done, newest first. */
-export function liveItems(data: WatchData): DashboardWorkItem[] {
+export function liveItems<T extends { id: string; state: string; activeSession?: { startedAt: string } }>(data: {
+  workItems: { inProgress: T[]; upNext: T[]; done: T[] };
+  liveOutsideSprint?: T[];
+}): T[] {
   const base = [...data.workItems.inProgress, ...data.workItems.upNext, ...data.workItems.done];
   const seen = new Set(base.map(w => w.id));
   const all = [...base, ...(data.liveOutsideSprint ?? []).filter(w => !seen.has(w.id))];

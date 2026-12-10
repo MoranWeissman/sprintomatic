@@ -521,7 +521,7 @@ function App() {
   useEffect(() => {
     if (!noteTask) return;
     let alive = true;
-    void fetch(`${base}/api/workitem/${noteTask}/notes?limit=200`)
+    void fetch(`${base}/api/workitem/${noteTask}/local?limit=200`)
       .then(r => (r.ok ? (r.json() as Promise<{ notes: SessionEvent[] }>) : null))
       .then(j => { if (alive && j) setNoteData({ taskId: noteTask, list: j.notes }); })
       .catch(() => {});

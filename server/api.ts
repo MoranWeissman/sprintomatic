@@ -253,7 +253,7 @@ export function createApi(): ApiHandler {
   api.use('/api/workitem/', async (req, res) => {
     try {
       const url = new URL(req.url ?? '/', 'http://localhost');
-      const m = url.pathname.match(/^\/(\d+)(?:\/(edit|block|unblock|notes))?/);
+      const m = url.pathname.match(/^\/(\d+)(?:\/(edit|block|unblock|local))?/);
       if (!m) {
         res.statusCode = 400;
         res.setHeader('Content-Type', 'application/json');
@@ -261,16 +261,29 @@ export function createApi(): ApiHandler {
         return;
       }
       const id = Number(m[1]);
-      const action = m[2]; // 'edit' | 'block' | 'unblock' | 'notes' | undefined
+      const action = m[2]; // 'edit' | 'block' | 'unblock' | 'local' | undefined
 
-      // The chats' notes on this task, newest first, for the terminal app's
-      // task screen. Local only: no board call. ?limit= caps it (default 50).
-      if (action === 'notes') {
+      // What only this app knows about the item: its timer, the chats' notes,
+      // the chat on it now. Local only, no board call: the terminal app's task
+      // screen and the browser extension's box on the board read it.
+      // ?limit= caps the notes (default 50).
+      if (action === 'local') {
         const { getRecentEventsMap } = await import('./sessions');
+        const { getTimerSnapshot } = await import('./timers');
+        const { peekDashboardPayload } = await import('./dashboard-cache');
+        const { chatsNow } = await import('./chats');
+        const { itemLocal } = await import('./item-local');
         const limit = Math.max(1, Math.min(200, Number(url.searchParams.get('limit')) || 50));
+        const payload = peekDashboardPayload();
+        const story = payload?.userStories.find(s => s.id === String(id));
+        const timer = getTimerSnapshot(id);
         res.setHeader('Content-Type', 'application/json');
         res.setHeader('Cache-Control', 'no-store');
-        res.end(JSON.stringify({ notes: getRecentEventsMap([id], limit).get(id) ?? [] }));
+        res.end(JSON.stringify(itemLocal({
+          id: String(id), payload, chats: chatsNow(new Date(), false, true), limit,
+          events: getRecentEventsMap([id, ...(story?.tasks.map(t => Number(t.id)) ?? [])], limit),
+          timer: { seconds: timer.totalSeconds, running: timer.running != null },
+        })));
         return;
       }
 

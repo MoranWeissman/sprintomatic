@@ -227,6 +227,15 @@ replaces. Ask for "the shipped skills" to go back.
   one. It only types into a chat that shows its normal, empty message box, so
   it can't answer a permission question for you. `/` filters a list, `o` opens it on the board, `t` switches to a green
   look, `?` shows every key. The chat part needs a Mac and iTerm2.
+- **Want it in your browser too?** Run `npx sprintomatic extension`, then in
+  Chrome or Edge open `chrome://extensions`, turn on Developer mode, press
+  "Load unpacked" and pick the folder it prints (on a Mac the path is already
+  copied, so press Cmd+Shift+G and paste). Pin it. The button's number counts
+  chats waiting for your answer, and a click opens a side panel with your
+  timers, chats and stories. On an Azure DevOps work item, a small box in the
+  corner shows your time against the guess and the chats' notes by day. It
+  only talks to the dashboard on your own computer, and it never changes the
+  board.
 - **Changed your settings?** Open a new chat to see the change. A chat that's
   already open still uses the old settings.
 - **Want chats to talk to you a certain way?** Write your own rules in
