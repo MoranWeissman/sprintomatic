@@ -31,6 +31,7 @@ import { sprintDays, workingDayCount } from '../server/sprint-days';
 import { classifyBoardState } from '../server/states';
 import { storyDominantState, storySortRank, storyStateLabel, type StoryState } from '../server/story-state';
 import { fitColumns } from '../server/tui/columns';
+import { DiffScreen } from '../server/tui/screen';
 import { mergeChats, openChats, readAbout, tabTitle, type Chat, type ChatKind } from '../server/tui/chat-info';
 import { chatPreview, readChatScreen, readyForMessage, sendToChat, type Ready } from '../server/tui/chat-screen';
 import { ROOTS, cursorIndex, entry, matchCommand, matchesFilter, moveCursor, rowWindow, type Entry, type Root, type View } from '../server/tui/nav';
@@ -1011,7 +1012,9 @@ if (!process.stdin.isTTY || !process.stdout.isTTY) {
 }
 
 // Its own screen, like vim: quitting gives the terminal back as it was.
-process.stdout.write('\x1b[?1049h\x1b[H');
-const app = render(<App />);
+// Long rows stop at the edge instead of running onto the next row (?7l), since
+// the screen is drawn row by row at fixed places.
+process.stdout.write('\x1b[?1049h\x1b[?7l\x1b[H');
+const app = render(<App />, { stdout: new DiffScreen(process.stdout) as unknown as NodeJS.WriteStream });
 await app.waitUntilExit();
-process.stdout.write('\x1b[?1049l');
+process.stdout.write('\x1b[?7h\x1b[?1049l');
