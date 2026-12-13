@@ -10,6 +10,7 @@ import { describe, it, expect, vi } from 'vitest';
  * file never reaches the network or SQLite.
  */
 vi.mock('./writes', () => ({
+  getCompletedWork: async () => 0,
   setCompletedWork: async () => undefined,
   setRemaining: async () => undefined,
   setStateBucket: async () => 'Done',
@@ -21,18 +22,19 @@ vi.mock('./timers', () => ({
   recordFailedSync: () => undefined,
 }));
 
-import { closeTaskOnBoard, decideCloseAttempt } from './timer-service';
+import { closeTaskOnBoard, completedLowerRefusal, decideCloseAttempt } from './timer-service';
 
 const TASK_ID = 100001;
 
 /** A board that says yes to everything, and remembers the order of the calls. */
-function happyBoard() {
+function happyBoard(current = 0) {
   const calls: string[] = [];
   const failures: Array<{ kind: string; error: string }> = [];
   return {
     calls,
     failures,
     deps: {
+      readCompleted: async () => current,
       setCompletedWork: async (id: number, hours: number) => {
         calls.push(`completed:${id}:${hours}`);
       },
@@ -114,6 +116,64 @@ describe('closeTaskOnBoard — the state write fails', () => {
     expect(result.message).toContain('that state is not allowed here');
     expect(result.message).toContain('still open');
     expect(board.failures).toEqual([{ kind: 'state', error: 'that state is not allowed here' }]);
+  });
+});
+
+describe('closeTaskOnBoard — the board already has more hours', () => {
+  it('refuses a smaller number, writes nothing, and records no failure', async () => {
+    const board = happyBoard(7);
+    const result = await closeTaskOnBoard({ workItemId: TASK_ID, completedHours: 1 }, board.deps);
+    expect(result.ok).toBe(false);
+    expect(result.currentCompleted).toBe(7);
+    expect(board.calls).toEqual([]);
+    expect(board.failures).toEqual([]);
+    expect(result.message).toContain('7h');
+    expect(result.message).toContain('TOTAL');
+    expect(result.message).toContain('lowerCompletedOk');
+  });
+
+  it('writes the smaller number when the user said the old one was wrong', async () => {
+    const board = happyBoard(7);
+    const result = await closeTaskOnBoard({ workItemId: TASK_ID, completedHours: 1, lowerCompletedOk: true }, board.deps);
+    expect(result.ok).toBe(true);
+    expect(board.calls[0]).toBe(`completed:${TASK_ID}:1`);
+  });
+
+  it('lets the same number through, so a retry after a half-done close works', async () => {
+    const board = happyBoard(3);
+    expect((await closeTaskOnBoard({ workItemId: TASK_ID, completedHours: 3 }, board.deps)).ok).toBe(true);
+  });
+
+  it('lets a bigger number through', async () => {
+    const board = happyBoard(2);
+    expect((await closeTaskOnBoard({ workItemId: TASK_ID, completedHours: 5 }, board.deps)).ok).toBe(true);
+  });
+
+  it('writes nothing when the current hours cannot be read', async () => {
+    const board = happyBoard();
+    const result = await closeTaskOnBoard(
+      { workItemId: TASK_ID, completedHours: 5 },
+      { ...board.deps, readCompleted: async () => { throw new Error('board is down'); } },
+    );
+    expect(result.ok).toBe(false);
+    expect(board.calls).toEqual([]);
+    expect(result.message).toContain('board is down');
+  });
+});
+
+describe('completedLowerRefusal', () => {
+  it('says nothing for an equal or bigger number, even with float noise', () => {
+    expect(completedLowerRefusal(3, 3)).toBeNull();
+    expect(completedLowerRefusal(0.1 + 0.2, 0.3)).toBeNull();
+    expect(completedLowerRefusal(2, 5)).toBeNull();
+  });
+
+  it('names both numbers and the hours that would be lost', () => {
+    const t = completedLowerRefusal(7, 1, 'Completed not changed.')!;
+    expect(t.startsWith('Completed not changed.')).toBe(true);
+    expect(t).toContain('7h');
+    expect(t).toContain('1h');
+    expect(t).toContain('6h already logged');
   });
 });
 

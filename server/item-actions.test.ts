@@ -102,6 +102,14 @@ describe('closeTaskFromDashboard', () => {
     });
   });
 
+  it('tells the user the board already has more hours, in plain words', async () => {
+    m.closeTaskOnBoard.mockResolvedValue({ ok: false, error: 'x', message: 'x', currentCompleted: 7 });
+    const r = await closeTaskFromDashboard({ workItemId: 100001, completedHours: 1, outsideSprintOk: true });
+    expect(r.ok).toBe(false);
+    expect(r.message).toContain('already has 7h');
+    expect(r.message).not.toContain('lowerCompletedOk');
+  });
+
   it('leaves the timer and session alone when the board refuses', async () => {
     m.getWorkItem.mockResolvedValue(task());
     m.closeTaskOnBoard.mockResolvedValue({ ok: false, error: 'board said no' });

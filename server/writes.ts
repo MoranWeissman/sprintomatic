@@ -56,6 +56,12 @@ async function fetchEffortFields(id: number): Promise<AdoWorkItemSlim> {
   return getAdoClient().rest<AdoWorkItemSlim>({ method: 'GET', uri });
 }
 
+/** The Completed hours on the board right now. Blank counts as 0. */
+export async function getCompletedWork(id: number): Promise<number> {
+  const current = await fetchEffortFields(id);
+  return current.fields['Microsoft.VSTS.Scheduling.CompletedWork'] ?? 0;
+}
+
 /** Parse ADO's "tag1; tag2; tag3" string into a clean lowercased Set. */
 function parseTags(raw: string | undefined): Set<string> {
   if (!raw) return new Set();

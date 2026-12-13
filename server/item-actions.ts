@@ -126,6 +126,9 @@ export async function closeTaskFromDashboard(a: {
   }
 
   const board = await timerService.closeTaskOnBoard({ workItemId, completedHours });
+  if (board.currentCompleted != null) {
+    return { ok: false, message: `The task was not closed. The board already has ${board.currentCompleted}h spent on it, more than the ${completedHours}h you typed. Type the total hours (${board.currentCompleted}h or more).` };
+  }
   if (!board.ok) {
     return { ok: false, message: `The task was not closed. ${board.error ?? ''}`.trim() };
   }

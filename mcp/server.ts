@@ -96,6 +96,7 @@ import {
   addLoggedTime,
 } from '../server/timers.js';
 import * as timerService from '../server/timer-service.js';
+import { completedLowerRefusal } from '../server/timer-service.js';
 import { getWorkItem, getWorkItemsWithParents, addWorkItemComment, getCurrentIteration, listAllIterations, listMyOpenStoriesEverywhere, getWorkItemsByIds } from '../server/ado.js';
 import { countTasks, openTasks, removalComment, removalRefusal } from '../server/item-removal.js';
 import { htmlPreview } from '../server/html-preview.js';
@@ -136,6 +137,7 @@ import {
   isBlockedState,
   reparent,
   setCompletedWork,
+  getCompletedWork,
   setDescription,
   setEffortWithDerivedPoints,
   setIterationPath,
@@ -462,7 +464,8 @@ server.registerTool(
       state: z.enum(['waiting', 'going']).optional().describe("'waiting' or 'going' only. Close a task with session_end done:true."),
       remainingWork: z.number().min(0).optional().describe('Task hours left. Raise it when a task runs long; Original Estimate stays fixed.'),
       originalEstimate: z.number().min(0).optional().describe("Task hours, only when blank (refused if already set — it's set once). Propose it with estimate_anchor first. A growing task raises remainingWork."),
-      completedWork: z.number().min(0).optional().describe('Task hours spent so far. Overwrites, does not add.'),
+      completedWork: z.number().min(0).optional().describe('Task hours spent so far, the TOTAL. Overwrites, does not add; a number below the board\'s is refused without lowerCompletedOk.'),
+      lowerCompletedOk: z.boolean().optional().describe("Only with completedWork, after the user said the board's Completed hours are wrong."),
       addHours: z.number().gt(0).max(24).optional().describe("Task only: hours worked with no session open on it (for example helper agents working several tasks under one session). Adds to Completed, takes the same off Remaining, and counts on the dashboard. Propose the number and get the user's yes first. Don't pass with completedWork."),
       assignedTo: z.string().min(3).optional().describe("New owner: the person's sign-in email. Others see it: confirm with the user first."),
       effort: z.number().min(0).optional().describe('Story hours. Story points follow on their own; never pass points.'),
@@ -471,7 +474,7 @@ server.registerTool(
       iterationPath: z.string().min(1).optional().describe('Where to move the item: a sprint name exactly as the board shows it (e.g. "26_21"), or a full ADO iteration path, backslash-separated (e.g. "MyProject\\\\2026\\\\Q4" for a quarter or "MyProject\\\\2026\\\\Q4\\\\26_21" for a sprint). A bare name is looked up among the team\'s sprints. PLANNING RULE (enforced server-side): a started story (any state other than New / To Do / Proposed / Approved / Ready For Dev / Accepted) never changes sprint — move its open TASKS instead, or close the story. A never-started story and any task move freely.'),
     },
   },
-  async ({ workItemId, title, description, state, remainingWork, completedWork, addHours, assignedTo, originalEstimate, effort, addTags, removeTags, iterationPath }) => {
+  async ({ workItemId, title, description, state, remainingWork, completedWork, addHours, assignedTo, originalEstimate, effort, addTags, removeTags, iterationPath, lowerCompletedOk }) => {
     if (addHours != null && (completedWork != null || remainingWork != null)) {
       return errorResult('Pass addHours on its own, without completedWork or remainingWork: it sets both.');
     }
@@ -536,6 +539,8 @@ server.registerTool(
         applied.originalEstimate = originalEstimate;
       }
       if (completedWork != null) {
+        const refusal = lowerCompletedOk ? null : completedLowerRefusal(await getCompletedWork(workItemId), completedWork, 'Completed not changed.');
+        if (refusal) throw new Error(refusal);
         await setCompletedWork(workItemId, completedWork);
         applied.completedWork = completedWork;
       }
@@ -1767,6 +1772,10 @@ server.registerTool(
         .boolean()
         .optional()
         .describe('Only with done=true. Pass true only after the user said to close this task where it is, even though it is not in the current sprint.'),
+      lowerCompletedOk: z
+        .boolean()
+        .optional()
+        .describe('Only after the user said the Completed hours already on the board are wrong. Without it, a number lower than the board\'s is refused.'),
       remainingHoursAfter: z
         .number()
         .gt(0)
@@ -1778,7 +1787,7 @@ server.registerTool(
         .describe("This chat's folder (absolute path). Warns if the session is another chat's."),
     },
   },
-  async ({ sessionId, summary, done, completedHoursAfter, remainingHoursAfter, cwd, outsideSprintOk }) => {
+  async ({ sessionId, summary, done, completedHoursAfter, remainingHoursAfter, cwd, outsideSprintOk, lowerCompletedOk }) => {
     if (done && completedHoursAfter === undefined) {
       return errorResult(
         'completedHoursAfter is required when done=true: propose Original − Remaining (or the real hours if it ran over), get the user\'s yes, then pass it.',
@@ -1883,6 +1892,7 @@ server.registerTool(
         const board = await timerService.closeTaskOnBoard({
           workItemId: openWorkItemId,
           completedHours: completedHoursAfter!,
+          lowerCompletedOk,
         });
         if (!board.ok) {
           // Nothing local changes here on purpose.
@@ -1960,9 +1970,13 @@ server.registerTool(
         .boolean()
         .optional()
         .describe('Pass true only after the user said to close it where it is, even though it is not in the current sprint.'),
+      lowerCompletedOk: z
+        .boolean()
+        .optional()
+        .describe('Only after the user said the Completed hours already on the board are wrong. Without it, a number lower than the board\'s is refused.'),
     },
   },
-  async ({ workItemId, completedHours, outsideSprintOk }) => {
+  async ({ workItemId, completedHours, outsideSprintOk, lowerCompletedOk }) => {
     try {
       const task = await getWorkItem(workItemId);
       const name = displayNameFor(task.id, task.title);
@@ -1983,7 +1997,7 @@ server.registerTool(
         });
         if (refusal) return errorResult(refusal, { fromBoard: true });
       }
-      const board = await timerService.closeTaskOnBoard({ workItemId, completedHours });
+      const board = await timerService.closeTaskOnBoard({ workItemId, completedHours, lowerCompletedOk });
       if (!board.ok) return errorResult(board.message!);
       markPendingChangesApplied(workItemId);
       const prTagNote = await clearPrMarkOnClose(workItemId);
