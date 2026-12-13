@@ -179,6 +179,38 @@ export function sessionsOwnedByChat(activeSessions: Session[], chatCwd: string |
 }
 
 /**
+ * Open sessions on OTHER tasks that this chat opened. Pure.
+ *
+ * Why: starting a second task left the first task's timer running, so the
+ * same hours counted on both. The same terminal means the same chat. When
+ * either side has no terminal, the folder decides, and only a sure 'mine'
+ * counts — never block on a guess.
+ */
+export function otherTasksOpenInChat(a: {
+  activeSessions: Session[];
+  workItemId: number;
+  chatCwd: string | null;
+  chatTty: string | null;
+}): Session[] {
+  return a.activeSessions.filter(s => {
+    if (s.workItemId === a.workItemId) return false;
+    if (a.chatTty && s.tty) return s.tty === a.chatTty;
+    return sessionOwnershipHint(s.cwd, a.chatCwd) === 'mine';
+  });
+}
+
+/** What session_start says when this chat already has other tasks running. */
+export function switchTaskRefusal(open: { name: string; sessionId: string }[], newName: string): string {
+  const list = open.map(o => `  • ${o.name}, session ${o.sessionId}`).join('\n');
+  return [
+    `Not started. This chat already has a session open, and its timer is still running:\n${list}`,
+    `Starting ${newName} too would count the same hours on both tasks.`,
+    'If the work moved to the new task: call session_end on the open one first (done: true if it is finished, or without done to pause it), then call session_start again.',
+    'If the user really is working on both at the same time, call again with keepOtherOpen: true.',
+  ].join('\n');
+}
+
+/**
  * Turn the name an MCP client reports about itself (its `clientInfo.name`)
  * into the short id stored on a session: 'copilot-cli', 'claude-code', or the
  * raw name for any other client. Null when the client didn't say.
@@ -475,6 +507,43 @@ export function getLastEventTimestampMap(sessionIds: string[]): Map<string, stri
     .all(...sessionIds);
   for (const r of rows) m.set(r.session_id, r.last_at);
   return m;
+}
+
+/**
+ * How many decisions are written down on a task, across all its sessions.
+ * The "UNBLOCKED:" note an unblock saves is stored as a decision but isn't
+ * one, so it doesn't count.
+ */
+export function countDecisions(workItemId: number): number {
+  const row = getDb()
+    .prepare<[number], { n: number }>(
+      `SELECT COUNT(*) AS n FROM session_events
+       WHERE work_item_id = ? AND type = 'decision' AND text NOT LIKE 'UNBLOCKED:%'`,
+    )
+    .get(workItemId);
+  return row?.n ?? 0;
+}
+
+/**
+ * Save what was done on a task that closed with no session ever open on it:
+ * a closed sitting of no length, with the text as its summary and one
+ * progress note. So the task's history, the Daily and the retro all say what
+ * happened. No time entry: the hours go to the board, not the timer.
+ */
+export function recordClosingNote({ workItemId, text, now = new Date() }: { workItemId: number; text: string; now?: Date }): void {
+  const db = getDb();
+  const at = now.toISOString();
+  const id = randomUUID();
+  db.transaction(() => {
+    db.prepare(
+      `INSERT INTO sessions (id, work_item_id, started_at, ended_at, client, summary)
+       VALUES (?, ?, ?, ?, 'task_close', ?)`,
+    ).run(id, workItemId, at, at, text);
+    db.prepare(
+      `INSERT INTO session_events (session_id, work_item_id, type, text, created_at, standup_summary)
+       VALUES (?, ?, 'progress', ?, ?, ?)`,
+    ).run(id, workItemId, text, at, text);
+  })();
 }
 
 /** {workItemId → activeSession} map. Used by the dashboard payload. */

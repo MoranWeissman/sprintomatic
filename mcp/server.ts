@@ -82,6 +82,11 @@ import {
   logEvent,
   sessionOwnershipHint,
   sessionsOwnedByChat,
+  otherTasksOpenInChat,
+  switchTaskRefusal,
+  countDecisions,
+  recordClosingNote,
+  getSessionCountMap,
   setSessionWaiting,
   startSession,
   clientIdFromName,
@@ -94,7 +99,9 @@ import {
   describeUnfinishedBoardChanges,
   recordFailedSync,
   addLoggedTime,
+  getTimerSnapshot,
 } from '../server/timers.js';
+import { closeHoursCheck, joinCloseStops, missingDecisionCheck, whatWasDoneCheck } from '../server/close-checks.js';
 import * as timerService from '../server/timer-service.js';
 import { completedLowerRefusal } from '../server/timer-service.js';
 import { getWorkItem, getWorkItemsWithParents, addWorkItemComment, getCurrentIteration, listAllIterations, listMyOpenStoriesEverywhere, getWorkItemsByIds } from '../server/ado.js';
@@ -1468,9 +1475,13 @@ server.registerTool(
         .string()
         .optional()
         .describe("This chat's folder (absolute path), same as for story_match. Ties the session to this chat."),
+      keepOtherOpen: z
+        .boolean()
+        .optional()
+        .describe('Only when the user really works on two tasks at the same time. Without it, a chat that already has another task open is refused.'),
     },
   },
-  async ({ workItemId, client, cwd, outsideSprintOk, estimateHours }) => {
+  async ({ workItemId, client, cwd, outsideSprintOk, estimateHours, keepOtherOpen }) => {
     // Guard: a session attaches to a workable unit (Task/Bug), never to a
     // container story. Read the item; if it's a container, refuse and hand back
     // its open tasks so the assistant picks one instead of landing on the story.
@@ -1519,6 +1530,27 @@ server.registerTool(
         estimateHours,
       });
       if (refusal) return errorResult(refusal, { fromBoard: true });
+    }
+
+    // Guard: one chat, one running task. Starting a second one would leave the
+    // first timer counting the same hours.
+    if (!alreadyRunning && !keepOtherOpen) {
+      const others = otherTasksOpenInChat({
+        activeSessions: listActiveSessions(),
+        workItemId,
+        chatCwd: chatCwdKey(cwd),
+        chatTty: ownChatTty(),
+      });
+      if (others.length > 0) {
+        const open = await Promise.all(
+          others.map(async o => ({
+            sessionId: o.id,
+            name: await getWorkItem(o.workItemId).then(w => displayNameFor(w.id, w.title)).catch(() => `#${o.workItemId}`),
+          })),
+        );
+        const newName = detail ? displayNameFor(detail.id, detail.title) : `#${workItemId}`;
+        return errorResult(switchTaskRefusal(open, newName));
+      }
     }
 
     // Cap parallel work. Refuse a genuinely NEW session past the limit and
@@ -1755,7 +1787,7 @@ server.registerTool(
   {
     title: 'End a work session',
     description:
-      'Close a session with a one-line summary. done=true ONLY after the user confirms the task is finished AND the Completed hours: writes Completed, Remaining 0 and Done. Without done it is a pause: the timer stops, and only remainingHoursAfter (if passed) is written. The board is written first; a failed write leaves the session open, so calling again is safe. done=true refuses a task outside the current sprint: ask the user to move it in, or pass outsideSprintOk.',
+      'Close a session with a one-line summary. done=true ONLY after the user says the task is finished. With no completedHoursAfter it writes nothing and hands back the hours question (timer hours and the guess) to ask the user; then call again with their TOTAL and hoursConfirmed. On yes it writes Completed, Remaining 0 and Done. A task with an hour or more of work and no decision logged is stopped once: log the decisions, or pass noDecisions. Without done it is a pause: the timer stops, and only remainingHoursAfter (if passed) is written. The board is written first; a failed write leaves the session open, so calling again is safe. done=true refuses a task outside the current sprint: ask the user to move it in, or pass outsideSprintOk.',
     inputSchema: {
       sessionId: z.string(),
       summary: z.string().optional(),
@@ -1767,7 +1799,15 @@ server.registerTool(
         .number()
         .gt(0)
         .optional()
-        .describe('REQUIRED with done=true: the Completed hours the user confirmed (Original − Remaining, or the real hours if it ran over).'),
+        .describe('With done=true: the TOTAL hours the task took, as the user said. Leave out to get the question to ask.'),
+      hoursConfirmed: z
+        .boolean()
+        .optional()
+        .describe('Only with done=true, after the user gave or said yes to completedHoursAfter.'),
+      noDecisions: z
+        .boolean()
+        .optional()
+        .describe('Only with done=true, when no choice worth writing down was made on this task.'),
       outsideSprintOk: z
         .boolean()
         .optional()
@@ -1787,12 +1827,7 @@ server.registerTool(
         .describe("This chat's folder (absolute path). Warns if the session is another chat's."),
     },
   },
-  async ({ sessionId, summary, done, completedHoursAfter, remainingHoursAfter, cwd, outsideSprintOk, lowerCompletedOk }) => {
-    if (done && completedHoursAfter === undefined) {
-      return errorResult(
-        'completedHoursAfter is required when done=true: propose Original − Remaining (or the real hours if it ran over), get the user\'s yes, then pass it.',
-      );
-    }
+  async ({ sessionId, summary, done, completedHoursAfter, remainingHoursAfter, cwd, outsideSprintOk, lowerCompletedOk, hoursConfirmed, noDecisions }) => {
 
     // Computed once up here: used by the no-open-session warning below (Move 3)
     // and saved as the closing summary when the session does close.
@@ -1842,18 +1877,42 @@ server.registerTool(
 
       // Rule 3 (close inside the sprint): the hours a close pushes count in
       // the sprint the task sits in. Best-effort — a failed read never blocks.
-      if (done && !outsideSprintOk) {
-        const task = await getWorkItem(openSession.workItemId).catch(() => null);
-        if (task) {
-          const refusal = outsideSprintRefusal({
-            displayName: displayNameFor(task.id, task.title),
-            itemPath: task.iterationPath,
-            sprint: await getCurrentIteration().catch(() => null),
-            action: 'close',
-          });
-          if (refusal) return errorResult(refusal, { fromBoard: true });
-        }
+      const task = done ? await getWorkItem(openSession.workItemId).catch(() => null) : null;
+      if (task && !outsideSprintOk) {
+        const refusal = outsideSprintRefusal({
+          displayName: displayNameFor(task.id, task.title),
+          itemPath: task.iterationPath,
+          sprint: await getCurrentIteration().catch(() => null),
+          action: 'close',
+        });
+        if (refusal) return errorResult(refusal, { fromBoard: true });
       }
+
+      // Rule 4 (decisions and hours): before a close, a real stretch of work
+      // gets its decisions written down, and the hours are the user's answer
+      // to the timer and the guess, not a copy of the guess. Both asked at
+      // once, so the user is asked one thing.
+      if (done) {
+        const timerHours = getTimerSnapshot(openSession.workItemId).totalSeconds / 3600;
+        const stop = joinCloseStops([
+          missingDecisionCheck({ timerHours, decisions: countDecisions(openSession.workItemId), noDecisions }),
+          task
+            ? closeHoursCheck({
+                name: displayNameFor(task.id, task.title),
+                timerHours,
+                guess: task.originalEstimate,
+                completedNow: task.completedWork,
+                sent: completedHoursAfter,
+                hoursConfirmed,
+              }, 'completedHoursAfter')
+            : null,
+        ]);
+        if (stop) return errorResult(stop, task ? { fromBoard: true } : undefined);
+      }
+    }
+
+    if (done && completedHoursAfter === undefined) {
+      return errorResult('completedHoursAfter is required when done=true: ask the user how many hours the task took in total, then pass it with hoursConfirmed: true.');
     }
 
     // ---- Which session are we closing? ----
@@ -1962,10 +2021,18 @@ server.registerTool(
   {
     title: 'Close a finished task that has no open session',
     description:
-      "Close a TASK the user says is finished when no session is open on it (for example helper agents did it, or its PR merged). Writes Completed, Remaining 0 and Done, like session_end done:true. A task with an open session is refused: use session_end there. Propose completedHours first (the real hours it took) and wait for the user's yes. Refuses a task outside the current sprint unless outsideSprintOk.",
+      "Close a TASK the user says is finished when no session is open on it (for example helper agents did it, or its PR merged). Writes Completed, Remaining 0 and Done, like session_end done:true. A task with an open session is refused: use session_end there. With no completedHours it writes nothing and hands back the hours question; call again with the user's TOTAL and hoursConfirmed. A task no chat ever had open needs whatWasDone. Refuses a task outside the current sprint unless outsideSprintOk.",
     inputSchema: {
       workItemId: workItemIdSchema,
-      completedHours: z.number().gt(0).describe('The Completed hours the user confirmed: the real hours it took.'),
+      completedHours: z.number().gt(0).optional().describe('The TOTAL hours the task took, as the user said. Leave out to get the question to ask.'),
+      hoursConfirmed: z
+        .boolean()
+        .optional()
+        .describe('Only after the user gave or said yes to completedHours.'),
+      whatWasDone: z
+        .string()
+        .optional()
+        .describe('1-2 plain sentences on what was done, saved as the task\'s closing note. Required when no chat ever had the task open.'),
       outsideSprintOk: z
         .boolean()
         .optional()
@@ -1976,7 +2043,7 @@ server.registerTool(
         .describe('Only after the user said the Completed hours already on the board are wrong. Without it, a number lower than the board\'s is refused.'),
     },
   },
-  async ({ workItemId, completedHours, outsideSprintOk, lowerCompletedOk }) => {
+  async ({ workItemId, completedHours, outsideSprintOk, lowerCompletedOk, hoursConfirmed, whatWasDone }) => {
     try {
       const task = await getWorkItem(workItemId);
       const name = displayNameFor(task.id, task.title);
@@ -1997,8 +2064,21 @@ server.registerTool(
         });
         if (refusal) return errorResult(refusal, { fromBoard: true });
       }
+      const stop = joinCloseStops([
+        whatWasDoneCheck({ hadSession: (getSessionCountMap([workItemId]).get(workItemId) ?? 0) > 0, whatWasDone }),
+        closeHoursCheck({
+          name,
+          timerHours: getTimerSnapshot(workItemId).totalSeconds / 3600,
+          guess: task.originalEstimate,
+          completedNow: task.completedWork,
+          sent: completedHours,
+          hoursConfirmed,
+        }, 'completedHours'),
+      ]);
+      if (stop || completedHours == null) return errorResult(stop!, { fromBoard: true });
       const board = await timerService.closeTaskOnBoard({ workItemId, completedHours, lowerCompletedOk });
       if (!board.ok) return errorResult(board.message!);
+      if (whatWasDone?.trim()) recordClosingNote({ workItemId, text: whatWasDone.trim() });
       markPendingChangesApplied(workItemId);
       const prTagNote = await clearPrMarkOnClose(workItemId);
       invalidateDashboardCache();

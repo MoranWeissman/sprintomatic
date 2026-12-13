@@ -9,6 +9,7 @@ vi.mock('./db', () => ({ getDb: () => h.db.value }));
 import {
   startSession, sessionOwnershipHint, sessionsOwnedByChat, setSessionWaiting, logEvent, endSession,
   listRecentlyEnded, getSession, chatCwdKey, clientIdFromName,
+  otherTasksOpenInChat, switchTaskRefusal, countDecisions, recordClosingNote, getSessionCountMap,
 } from './sessions';
 
 function makeDb() {
@@ -358,5 +359,76 @@ describe('listRecentlyEnded', () => {
     ins.run('open', 22, '2026-07-01T11:00:00.000Z', null);                          // open — out
     const got = listRecentlyEnded(4, now);
     expect(got.map(s => s.id)).toEqual(['recent']);
+  });
+});
+
+describe('otherTasksOpenInChat', () => {
+  const REPO = '/home/dev/projects/app';
+  const fake = (workItemId: number, cwd: string | null, tty: string | null) =>
+    ({ id: `s-${workItemId}`, workItemId, cwd, tty } as unknown as Parameters<
+      typeof otherTasksOpenInChat
+    >[0]['activeSessions'][number]);
+
+  it('finds another task this terminal opened', () => {
+    const got = otherTasksOpenInChat({ activeSessions: [fake(1, REPO, 'ttys001')], workItemId: 2, chatCwd: REPO, chatTty: 'ttys001' });
+    expect(got.map(s => s.workItemId)).toEqual([1]);
+  });
+
+  it('skips the task being started', () => {
+    expect(otherTasksOpenInChat({ activeSessions: [fake(2, REPO, 'ttys001')], workItemId: 2, chatCwd: REPO, chatTty: 'ttys001' })).toEqual([]);
+  });
+
+  it('skips a second chat in the same repo (other terminal)', () => {
+    expect(otherTasksOpenInChat({ activeSessions: [fake(1, REPO, 'ttys002')], workItemId: 2, chatCwd: REPO, chatTty: 'ttys001' })).toEqual([]);
+  });
+
+  it('falls back to the folder when a terminal is missing', () => {
+    expect(otherTasksOpenInChat({ activeSessions: [fake(1, REPO, null)], workItemId: 2, chatCwd: REPO, chatTty: 'ttys001' }).length).toBe(1);
+    expect(otherTasksOpenInChat({ activeSessions: [fake(1, REPO, 'ttys002')], workItemId: 2, chatCwd: REPO, chatTty: null }).length).toBe(1);
+  });
+
+  it('never counts a guess: other repo or unknown folder', () => {
+    expect(otherTasksOpenInChat({ activeSessions: [fake(1, '/home/dev/projects/other', null)], workItemId: 2, chatCwd: REPO, chatTty: null })).toEqual([]);
+    expect(otherTasksOpenInChat({ activeSessions: [fake(1, REPO, null)], workItemId: 2, chatCwd: null, chatTty: null })).toEqual([]);
+  });
+});
+
+describe('switchTaskRefusal', () => {
+  it('names the open task and its session, and both ways out', () => {
+    const r = switchTaskRefusal([{ name: '**Old task** (#100001)', sessionId: 'abc' }], '**New task** (#100002)');
+    expect(r).toContain('**Old task** (#100001), session abc');
+    expect(r).toContain('Starting **New task** (#100002) too would count the same hours on both tasks.');
+    expect(r).toContain('session_end');
+    expect(r).toContain('keepOtherOpen: true');
+  });
+});
+
+describe('countDecisions', () => {
+  it('counts decisions on the task across sessions, but not the unblock note', () => {
+    const a = startSession({ workItemId: 100001 });
+    logEvent({ sessionId: a.id, type: 'decision', text: 'Use a list, not cards, because it reads faster.' });
+    logEvent({ sessionId: a.id, type: 'progress', text: 'Built the list.' });
+    endSession({ sessionId: a.id });
+    const b = startSession({ workItemId: 100001 });
+    logEvent({ sessionId: b.id, type: 'decision', text: 'UNBLOCKED: the key came through · (now Active)' });
+    logEvent({ sessionId: b.id, type: 'decision', text: 'Drop the export button for now.' });
+    const other = startSession({ workItemId: 100002 });
+    logEvent({ sessionId: other.id, type: 'decision', text: 'Not this task.' });
+    expect(countDecisions(100001)).toBe(2);
+    expect(countDecisions(100003)).toBe(0);
+  });
+});
+
+describe('recordClosingNote', () => {
+  it('saves a closed sitting with the note as summary and one progress note', () => {
+    const now = new Date('2026-07-01T12:00:00.000Z');
+    recordClosingNote({ workItemId: 100001, text: 'Helper agents added the form and its tests.', now });
+    const db = h.db.value!;
+    const rows = db.prepare(`SELECT * FROM sessions WHERE work_item_id = 100001`).all() as { started_at: string; ended_at: string; client: string; summary: string }[];
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ started_at: now.toISOString(), ended_at: now.toISOString(), client: 'task_close', summary: 'Helper agents added the form and its tests.' });
+    const events = db.prepare(`SELECT type, text, standup_summary FROM session_events WHERE work_item_id = 100001`).all();
+    expect(events).toEqual([{ type: 'progress', text: 'Helper agents added the form and its tests.', standup_summary: 'Helper agents added the form and its tests.' }]);
+    expect(getSessionCountMap([100001]).get(100001)).toBe(1);
   });
 });

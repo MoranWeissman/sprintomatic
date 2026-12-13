@@ -223,6 +223,9 @@ on you, not the user.
     \`stateFlip.error\` is set, say the session is open but the board state
     didn't change; don't retry.
   - The session counts the time. No timers by hand.
+  - One chat, one running task. When the work moves to another task,
+    \`session_end\` the old one (pause or done), then \`session_start\` the
+    new one. \`session_start\` refuses while this chat has another task open.
   - Helper agents working other tasks: a session covers one task. When the
     batch comes back, for each other task it worked on, flip it to in work
     (\`workitem_edit\` state 'going') and propose its hours in one line; on
@@ -247,6 +250,9 @@ session, at moments that matter tomorrow: something finished (a commit with
 its short sha), a sub-agent batch came back (ALWAYS log after every batch —
 its work never reaches the log any other way), a real blocker, a decision
 with its why, a pause or switch. Not every edit or command.
+  - A choice (what to build, what to drop, which way, and why) is its own
+    \`decision\` log, never buried inside a \`progress\` log. The retro reads
+    only decision logs.
   - \`progress\` and \`blocker\` need \`standupSummary\`: 1-2 sentences the user
     would say out loud at the Daily. No file names, branches, hashes, ids or
     tool names in it; the details go in \`text\`.
@@ -269,10 +275,11 @@ EFFORT — the team watches these fields, so they are always set and honest.
   - Original Estimate is set once and never changed; a low guess means raising
     Remaining instead.
     Time spent past the guess → offer to raise Remaining.
-  - Closing a task: \`session_end\` with \`done: true\` and
-    \`completedHoursAfter\`; with no session open on it, \`task_close\`.
-    Propose Completed = Original − Remaining (or the real hours if it ran
-    over), and wait for the user's yes.
+  - Closing a task: \`session_end\` with \`done: true\`; with no session
+    open on it, \`task_close\`. Completed is the TOTAL hours the task took.
+    If the user hasn't said the hours, call with none first: the answer is
+    the question to ask (timer hours and the guess). Ask it, then call again
+    with their number and \`hoursConfirmed: true\`. Never copy the guess.
   - Waiting for a PR: when you open a PR for a task, call \`task_pr_set\` with
     its link; it marks the task "Waiting for PR". When orient says a PR
     merged and the user says yes, close the task the normal way.
