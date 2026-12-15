@@ -94,6 +94,7 @@ to `~/.copilot/hooks/`. `skills_sync` copies the managed skills to
 | `workitem_block` | Mark an item blocked: the state, the tag and a written reason together. |
 | `workitem_unblock` | Clear a block and record why it lifted. |
 | `story_close` | Move a finished story or bug to the team's done state. Stories only — tasks close through `session_end` or `task_close`. When a story's last task closes, the story closes by itself, and the greeting closes stories whose tasks were all closed on the board by hand. |
+| `tasks_to_tidy` | List open tasks whose PR merged or closed, or with no work for 14 days, to close or remove with the user. |
 | `task_close` | Close a finished task that has no open session, with the total hours it took and a note on what was done. |
 | `task_pr_set` | Mark a task as waiting for a PR (or clear it). The greeting then says when the PR merges. |
 

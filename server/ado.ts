@@ -54,6 +54,8 @@ export interface WorkItem {
   /** Parent's parsed tags — surfaced so a child task can show that ITS parent story is blocked. */
   parentTags?: string[];
   changedDate: string;
+  /** When the item was made on the board. */
+  createdDate?: string;
   url: string;
 }
 
@@ -69,6 +71,7 @@ const WORK_ITEM_FIELDS = [
   'System.AssignedTo',
   'System.IterationPath',
   'System.ChangedDate',
+  'System.CreatedDate',
   'Microsoft.VSTS.Scheduling.OriginalEstimate',
   'Microsoft.VSTS.Scheduling.RemainingWork',
   'Microsoft.VSTS.Scheduling.CompletedWork',
@@ -634,6 +637,7 @@ function mapWorkItem(w: RawWorkItem): WorkItem {
     effort: numOrUndef(f['Microsoft.VSTS.Scheduling.Effort']),
     tags: parseTags(f['System.Tags']),
     changedDate: String(f['System.ChangedDate'] ?? ''),
+    createdDate: f['System.CreatedDate'] ? String(f['System.CreatedDate']) : undefined,
     url: w.url,
   };
 }

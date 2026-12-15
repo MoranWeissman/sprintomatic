@@ -32,9 +32,10 @@ import { fileURLToPath } from 'node:url';
 import { dataDir } from '../server/data-dir';
 import { applyChatChange, chatChangeFor, type ChatHook } from '../server/chat-state';
 import { findChatTty } from '../server/tty';
+import { prOpenedByCommand } from '../server/pr-catch';
 import {
   COPILOT_EDIT_TOOLS, COPILOT_HOOK_FILE, EDIT_TOOLS, GUARD_MARK, copilotEditTargets, copilotHooks, decideEdit,
-  promptLine, readGuardState, sessionStartText, withGuardHooks, withoutGuardHooks,
+  promptLine, readGuardState, repoRootFor, sessionStartText, sessionsForChat, withGuardHooks, withoutGuardHooks,
   type ClaudeSettings, type GuardState,
 } from '../server/session-guard';
 
@@ -42,7 +43,8 @@ interface HookInput {
   session_id?: string;
   cwd?: string;
   tool_name?: string;
-  tool_input?: { file_path?: string; notebook_path?: string };
+  tool_input?: { file_path?: string; notebook_path?: string; command?: string };
+  tool_response?: unknown;
   message?: string;
 }
 
@@ -108,6 +110,42 @@ function noteChatState(hook: ChatHook, input: HookInput): void {
   }
 }
 
+/**
+ * A chat just ran `gh pr create`: link the PR to the one task this chat has
+ * open, so orient can say when it merged. The board tag and comment need the
+ * board, so the chat is told to finish with task_pr_set.
+ */
+function notePrOpened(input: HookInput): void {
+  try {
+    if (input.tool_name !== 'Bash' || !input.cwd) return;
+    const url = prOpenedByCommand(input.tool_input?.command, input.tool_response);
+    if (!url) return;
+    const path = join(dataDir(), 'data.db');
+    if (!existsSync(path)) return;
+    const db = new Database(path, { fileMustExist: true, timeout: 1000 });
+    let line: string;
+    try {
+      const repo = repoRootFor(input.cwd);
+      const mine = repo ? sessionsForChat([repo], readGuardState(db).openSessions, chatTty()) : [];
+      const ids = [...new Set(mine.map(s => s.workItemId))];
+      if (ids.length === 1) {
+        db.prepare(
+          `INSERT INTO task_prs (work_item_id, pr_url, title, added_at) VALUES (?, ?, '', ?)
+           ON CONFLICT (work_item_id, pr_url) DO NOTHING`,
+        ).run(ids[0], url, new Date().toISOString());
+        line = `sprintomatic: ${url} is linked to task #${ids[0]}, the task this chat has open, so the greeting will say when it merges. Now call task_pr_set with workItemId ${ids[0]} and that prUrl, so the board shows the task waits for it.`;
+      } else {
+        line = `sprintomatic: you opened ${url}, but this chat doesn't have exactly one task open, so it isn't linked to any task. Call task_pr_set on the task it belongs to (ask the user if you're not sure which).`;
+      }
+    } finally {
+      db.close();
+    }
+    process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: line } }));
+  } catch {
+    // Say nothing: the link is a nicety, the chat can still call task_pr_set.
+  }
+}
+
 function runHook(part: HookPart): void {
   try {
     const raw = readInput();
@@ -124,6 +162,7 @@ function runClaudeHook(part: HookPart, input: HookInput): void {
     // These only note the chat's state and must print nothing: Stop reads
     // output as a reason to keep going.
     if (part === 'stop' || part === 'notification' || part === 'post-tool-use' || part === 'session-end') {
+      if (part === 'post-tool-use') notePrOpened(input);
       noteChatState(part, input);
       return;
     }

@@ -57,7 +57,7 @@ import {
   MANAGED_SKILLS,
 } from '../server/skills-sync.js';
 import { buildOrientPacket } from '../server/orient.js';
-import { WAITING_PR_TAG, cleanPrUrl, addTaskPr, removeTaskPrs, taskPrCount, checkTaskPrs } from '../server/task-prs.js';
+import { WAITING_PR_TAG, cleanPrUrl, addTaskPr, removeTaskPrs, taskPrCount, checkTaskPrs, syncTaskPrs, donePrs } from '../server/task-prs.js';
 import { getPlanningHome, isPlanningHomeCwd, setPlanningHome } from '../server/planning-home.js';
 import { findGaps } from '../server/planning.js';
 import { currentSprintGoals, saveGoals, normalizeGoals } from '../server/preplan.js';
@@ -101,6 +101,8 @@ import {
   addLoggedTime,
   getTimerSnapshot,
 } from '../server/timers.js';
+import { SMALL_TASK_HOURS, smallTaskRefusal } from '../server/task-size.js';
+import { QUIET_DAYS, lastActivityMap, listMyOpenTasks, pickTasksToTidy, tidyLine } from '../server/tidy.js';
 import { closeHoursCheck, joinCloseStops, missingDecisionCheck, whatWasDoneCheck } from '../server/close-checks.js';
 import * as timerService from '../server/timer-service.js';
 import { completedLowerRefusal } from '../server/timer-service.js';
@@ -338,11 +340,26 @@ server.registerTool(
       // the packet below already shows them as done.
       const storiesClosed = await sweepFinishedStories();
       const packet = await buildOrientPacket(chatCwdKey(cwd));
-      const prs = 'setupNeeded' in packet ? null : await prLines();
+      let prs: Awaited<ReturnType<typeof prLines>> = null;
+      let tidy: string | null = null;
+      if (!('setupNeeded' in packet)) {
+        // Hook-linked PRs get their titles now. The GitHub search for PRs that
+        // name a task runs on in the background (it takes seconds), so what it
+        // finds shows from the next greeting or tasks_to_tidy on.
+        const open = await listMyOpenTasks().catch(() => null);
+        if (open) void syncTaskPrs(open.tasks).catch(() => {});
+        prs = await prLines();
+        if (open) {
+          // PR tasks are already said through prs; this counts the quiet ones.
+          const quiet = tasksToTidy(open).filter(t => t.reason === 'quiet');
+          tidy = tidyLine(quiet.filter(t => t.inThisSprint).length, quiet.filter(t => !t.inThisSprint).length);
+        }
+      }
       return jsonResult({
         ...packet,
         ...(storiesClosed.length > 0 ? { storiesClosed } : {}),
         ...(prs ? { prs } : {}),
+        ...(tidy ? { tidyLine: tidy } : {}),
         dashboard,
       }, { fromBoard: true });
     } catch (e) {
@@ -955,7 +972,7 @@ server.registerTool(
   {
     title: 'Create an ADO task',
     description:
-      "Create a Task assigned to the user: in its parent story's sprint when parentStoryId is given (a story in a finished sprint sends it to the current one), else in the current sprint. Use after sprint_check_in said no_match and the user wants it tracked. PROPOSE estimateHours with estimate_anchor and get the user's yes first — never call with a number they didn't confirm. adHoc: true tags a quick 1-2 hour task.",
+      "Create a Task assigned to the user (a task under 4h is refused once: fold it into an open task, or smallTaskOk): in its parent story's sprint when parentStoryId is given (a story in a finished sprint sends it to the current one), else in the current sprint. Use after sprint_check_in said no_match and the user wants it tracked. PROPOSE estimateHours with estimate_anchor and get the user's yes first — never call with a number they didn't confirm. adHoc: true tags a quick 1-2 hour task.",
     inputSchema: {
       title: z.string().min(1).describe('Task title — short and specific.'),
       description: z.string().optional().describe('Optional details. Plain text or simple HTML.'),
@@ -973,10 +990,27 @@ server.registerTool(
         .boolean()
         .optional()
         .describe('True if this is unplanned ad-hoc work — adds the "ad-hoc" tag for visibility.'),
+      smallTaskOk: z
+        .boolean()
+        .optional()
+        .describe(`Only after the user said to make a task under ${SMALL_TASK_HOURS}h as its own task, not fold it into an open one.`),
     },
   },
-  async ({ title, description, parentStoryId, estimateHours, adHoc }) => {
+  async ({ title, description, parentStoryId, estimateHours, adHoc, smallTaskOk }) => {
     try {
+      // Guard: small tasks fold into an open task under the same story. A
+      // failed story read never blocks; the check runs with no names then.
+      if (!smallTaskOk && estimateHours > 0 && estimateHours < SMALL_TASK_HOURS) {
+        const story = parentStoryId != null ? await getWorkItem(parentStoryId).catch(() => null) : null;
+        const refusal = smallTaskRefusal({
+          estimateHours,
+          storyName: story ? displayNameFor(story.id, story.title) : null,
+          openSiblings: (story?.children ?? [])
+            .filter(c => c.type === 'Task' && !isDoneState(c.state))
+            .map(c => displayNameFor(c.id, c.title)),
+        });
+        if (refusal) return errorResult(refusal, story ? { fromBoard: true } : undefined);
+      }
       const created = await createTask({
         title,
         description: description == null ? undefined : stripToolCallJunk(description),
@@ -2089,6 +2123,45 @@ server.registerTool(
         completedHoursPushed: completedHours,
         newState: board.newState,
         ...(storyClosedLine ? { storyClosedLine } : {}),
+      }, { fromBoard: true });
+    } catch (e) {
+      return errorResult(e instanceof Error ? e.message : String(e));
+    }
+  },
+);
+
+/** The user's open tasks that look forgotten, from tasks already read. */
+function tasksToTidy(open: Awaited<ReturnType<typeof listMyOpenTasks>>) {
+  const ids = open.tasks.map(t => Number(t.id));
+  return pickTasksToTidy({
+    tasks: open.tasks,
+    sprintPath: open.sprintPath,
+    lastActivity: lastActivityMap(ids),
+    openSessionIds: new Set(listActiveSessions().map(s => s.workItemId)),
+    prs: donePrs(),
+    now: new Date(),
+  });
+}
+
+server.registerTool(
+  'tasks_to_tidy',
+  {
+    title: 'Open tasks that look forgotten',
+    description:
+      `List the user's open tasks, in any sprint, whose PR merged or was closed, or with no work for ${QUIET_DAYS} days or more. This sprint's come first; the old-sprint and backlog ones can be many, so offer those as a second pass. Go through them with the user one at a time. Done: close it (session_end or task_close, which ask the hours). Won't happen: workitem_remove. Still wanted: leave it. Never close or remove one without the user's yes.`,
+    inputSchema: {},
+  },
+  async () => {
+    try {
+      const open = await listMyOpenTasks();
+      await syncTaskPrs(open.tasks).catch(() => {});
+      await checkTaskPrs().catch(() => null);
+      const tasks = tasksToTidy(open);
+      const row = (t: (typeof tasks)[number]) => ({ workItemId: t.workItemId, displayName: t.displayName, why: t.why, ...(t.prUrl ? { prUrl: t.prUrl } : {}) });
+      return jsonResult({
+        openTaskCount: open.tasks.length,
+        inThisSprint: tasks.filter(t => t.inThisSprint).map(row),
+        inOldSprintsOrBacklog: tasks.filter(t => !t.inThisSprint).map(row),
       }, { fromBoard: true });
     } catch (e) {
       return errorResult(e instanceof Error ? e.message : String(e));
